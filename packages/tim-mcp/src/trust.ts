@@ -1,9 +1,9 @@
-// Read-time trust annotations: staleness (this task) and provenance
-// drift (Task 5). Annotations are additive fields on the returned entry —
-// the stored row is never modified by reading it.
+// Read-time trust annotations: staleness by age and drift against the project repo.
+// Annotations are additive fields on the returned entry — the stored row is never
+// modified by reading it.
 
 import { SCHEMA_KINDS, isStale, staleDays, daysSinceLastVerified, type Entry } from 'tim-core';
-import { commitsSinceCached } from './provenance.js';
+import { entryDrift } from 'tim-hooks';
 
 export interface StaleInfo {
   lastVerified: string;   // ISO — verified_at, else updated_at, else created_at
@@ -11,11 +11,18 @@ export interface StaleInfo {
 }
 
 export type TrustAnnotated = Entry & {
+  /** Plain words, only for entries that describe current state (Interfaces, open tasks/bugs). */
+  warning?: string;
   stale?: StaleInfo;
-  provenance_drift?: { commitsSince: number };
+  /** Commits in the project repo since the entry's last update or tim_verify. */
+  provenance_drift?: { commitsSince: number; since: string };
 };
 
-export function annotateTrust(entry: Entry, cwd: string): TrustAnnotated {
+/**
+ * `repo` is the entry's project repo (falls back to nothing: no count, no warning).
+ * `warn: false` for nested children: a section read must not print one warning per task.
+ */
+export function annotateTrust(entry: Entry, repo: string | undefined, opts: { warn?: boolean } = {}): TrustAnnotated {
   const kind = typeof entry.metadata.kind === 'string' ? entry.metadata.kind : undefined;
   if (kind && SCHEMA_KINDS.has(kind)) return entry;
 
@@ -29,12 +36,10 @@ export function annotateTrust(entry: Entry, cwd: string): TrustAnnotated {
     annotated.stale = { lastVerified, daysSince };
   }
 
-  const prov = entry.metadata.provenance as { commit?: unknown } | undefined;
-  if (prov && typeof prov.commit === 'string') {
-    const drift = commitsSinceCached(cwd, prov.commit);
-    if (drift !== null && drift > 0) {
-      annotated.provenance_drift = { commitsSince: drift };
-    }
+  const drift = entryDrift(entry, repo);
+  if (drift) {
+    annotated.provenance_drift = { commitsSince: drift.commitsSince, since: drift.since };
+    if (drift.warning && opts.warn !== false) annotated.warning = drift.warning;
   }
 
   return annotated.stale || annotated.provenance_drift ? annotated : entry;

@@ -10,9 +10,16 @@ description: When to write, read, or search TIM — one example each.
 | Save new fact/task/idea | `tim_write` | `tim_write({ where: "P0063/Ideas", title: "Cache layer", content: "...", tags: ["#tim"] })` |
 | Known label/id, need body | `tim_read` | `tim_read({ id: "P0063" })` or `tim_read({ id: "L0042", depth: 2 })` |
 | Keyword lookup | `tim_search` | `tim_search({ query: "sqlite WAL", topK: 10 })` |
+| Change one passage | `tim_update` | `tim_update({ id, replace: [{ old: "deploy f1c7884", new: "deploy f47e8ee0" }] })` |
+| Follow-up to an entry | `tim_update` | `tim_update({ id, append: "14:02 build 117 live" })` |
+| Still true, unchanged | `tim_verify` | `tim_verify({ id: ["…", "…"] })` |
 
 Rules:
-- `tim_write` = create only. Edit → `tim_update` (read first, merge, then update).
+- `tim_write` = create only. Edit → `tim_update`: `replace` a passage (exactly one match, else nothing
+  is written), `append` text, or `content` for the whole body (tim_read first).
+- A follow-up to an entry you wrote earlier (same topic, same day) → `append` to it, not a new entry
+  with the context restated.
+- One verdict for many tasks (done, obsolete) → one `tim_update` with `id: [ … ]` and the metadata patch.
 - `duplicate_suspected` → read candidate, extend via `tim_update`, don't `force:true` blindly.
 - Topic tags only (#tim). Status/priority → `metadata.task`.
 

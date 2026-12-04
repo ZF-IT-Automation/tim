@@ -16,7 +16,7 @@ Never research or edit B from this session — B's rules, tests and TIM briefing
    - \`team-up\` on PATH → its \`dispatch\` skill, Path B, with \`--dir <that dir>\`. The worker starts in B, so B's AGENTS.md / CLAUDE.md, \`.tim-project\` and TIM briefing load by themselves.
    - otherwise a native subagent. Its prompt says: read B's AGENTS.md / CLAUDE.md first, then \`tim_load_project({ label: "<B>", bind: false })\` and B's Interfaces entry; work only inside that dir.
 4. The worker's prompt carries: the goal in B, what A needs from B (exact interface shape), both Interfaces node IDs, done = B's tests green + the new Interfaces text in its report.
-5. TIM writes stay with this session: \`tim project interfaces <B> --set\` from the worker's report, findings via \`tim_write\` into B. The worker reports, it does not write memory. Merge and push of B's branch are this session's call, and the human's.
+5. TIM writes stay with this session: \`tim project interfaces <B> --set-file <file>\` (whole text) or \`tim_update\` \`replace\`/\`append\` (one fact) from the worker's report, findings via \`tim_write\` into B. The worker reports, it does not write memory. Merge and push of B's branch are this session's call, and the human's.
 6. Order: B (the provider) extends its interface first, then A adapts and updates its own Interfaces entry if it changed.
 7. Relate A ↔ B (skill \`tim-relate-projects\`) only when they really belong together (recurring work). A one-off task needs no edge.
 `,

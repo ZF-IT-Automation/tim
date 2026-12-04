@@ -11,6 +11,18 @@ import {
 } from 'tim-store';
 import { findMarker, findMarkerOptionsFromEnv } from 'tim-hooks';
 import { getDbPath } from './db-path.js';
+import * as fs from 'node:fs';
+
+/**
+ * Older reads printed `<id> · P0073 team-up` on stdout, and dump → edit → --set stored it in
+ * the body (P0073 carried it three times). Leading copies of that line are not content.
+ */
+export function stripDumpHeader(text: string, entryId: string | undefined): string {
+  if (!entryId) return text;
+  const lines = text.split('\n');
+  while (lines.length > 0 && lines[0]!.startsWith(`${entryId} · `)) lines.shift();
+  return lines.join('\n');
+}
 
 const USAGE =
   'Usage: tim project <relate|unrelate|related|describe|interfaces> ...\n' +
@@ -18,7 +30,9 @@ const USAGE =
   '  tim project unrelate [<A>] <B>\n' +
   '  tim project related [<A>]\n' +
   '  tim project describe [<P>] "<text>"  1–3 sentences: what the project IS\n' +
-  '  tim project interfaces [<P>] [--set "<text>"]  what the project exposes (CLI, MCP, files, env, APIs)\n' +
+  '  tim project interfaces [<P>]                   print the body (header with the id on stderr)\n' +
+  '  tim project interfaces [<P>] --set-file <f|->  replace it from a file or stdin (--set "<text>" also works)\n' +
+  '    One fact: tim_update({id, replace:[{old,new}]}) or append — no full rewrite needed.\n' +
   'A project is a label (P0054), an alias or a name ("MAIMO", "game harness").';
 
 class ProjectArgError extends Error {}
@@ -107,23 +121,30 @@ export async function cmdProject(args: string[]): Promise<void> {
         break;
       }
       case 'interfaces': {
-        const setAt = rest.indexOf('--set');
-        const head = setAt === -1 ? rest : rest.slice(0, setAt);
+        const flagAt = rest.findIndex(a => a === '--set' || a === '--set-file');
+        const head = flagAt === -1 ? rest : rest.slice(0, flagAt);
         if (head.length > 1) throw new ProjectArgError(USAGE);
         const target = await resolve(store, head[0] ?? currentProject());
-        if (setAt === -1) {
-          const entry = await getProjectInterfaces(store, target.label);
-          if (!entry) {
-            console.log(`No interfaces recorded for ${show(target)} — tim project interfaces ${target.label} --set "<text>"`);
+        const existing = await getProjectInterfaces(store, target.label);
+        if (flagAt === -1) {
+          if (!existing) {
+            console.log(`No interfaces recorded for ${show(target)} — tim project interfaces ${target.label} --set-file <file>`);
           } else {
-            console.log(`${entry.id} · ${show(target)}\n${entry.content}`);
+            // Header on stderr: stdout is the body alone, so a dump can be edited and set back.
+            console.error(`${existing.id} · ${show(target)} · edit one fact: tim_update({id:"${existing.id}", replace:[{old,new}]})`);
+            console.log(existing.content);
           }
           break;
         }
-        const text = rest.slice(setAt + 1).join(' ').trim();
+        const arg = rest.slice(flagAt + 1);
+        const raw = rest[flagAt] === '--set-file'
+          ? (arg.length === 1 ? fs.readFileSync(arg[0] === '-' ? 0 : arg[0]!, 'utf8') : null)
+          : arg.join(' ');
+        if (raw === null) throw new ProjectArgError(USAGE);
+        const text = stripDumpHeader(raw, existing?.id).trim();
         if (!text) throw new ProjectArgError(USAGE);
         const entry = await setProjectInterfaces(store, target.label, text);
-        console.log(`Interfaces set for ${show(target)}: ${entry.id}`);
+        console.log(`Interfaces set for ${show(target)}: ${entry.id} (${text.length} chars)`);
         break;
       }
       default:

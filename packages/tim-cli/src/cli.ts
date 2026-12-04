@@ -14,7 +14,7 @@ import {
   formatEmptySessionReapLine,
   EMPTY_SESSION_REAP_CAP,
 } from 'tim-store';
-import { loadConfig, getTimDir, normalizeLegacyTypeTag, resolveActiveSessionId, type TimConfigFile } from 'tim-core';
+import { loadConfig, getTimDir, normalizeLegacyTypeTag, resolveActiveSession, resolveActiveSessionId, type Entry, type TimConfigFile } from 'tim-core';
 import {
   runCheckpointWithSummarizerSpawn,
   runSessionEnd,
@@ -142,7 +142,8 @@ const COMMAND_HELP: Record<string, string> = {
   'resolve-project':
     'Usage: tim resolve-project [--cwd <dir>] [--walk-up] [--format label|json|directive]',
   'resolve-session':
-    'Usage: tim resolve-session --session <id> [--cwd <dir>] [--format label|directive|json]',
+    'Usage: tim resolve-session [--session <id>] [--cwd <dir>] [--format label|directive|json]\n' +
+    'Without --session: the session of the calling agent (TIM_SESSION_ID, CLAUDE_CODE_SESSION_ID).',
   'bind-project': 'Usage: tim bind-project --label <P00XX> [--cwd <dir>]',
   'new-project':
     'Usage: tim new-project --path <dir> --name <string> [--no-git] [--confirm]',
@@ -152,7 +153,7 @@ const COMMAND_HELP: Record<string, string> = {
   'project unrelate': 'Usage: tim project unrelate [<A>] <B>',
   'project related': 'Usage: tim project related [<A>]',
   'project describe': 'Usage: tim project describe [<P>] "<text>"',
-  'project interfaces': 'Usage: tim project interfaces [<P>] [--set "<text>"]',
+  'project interfaces': 'Usage: tim project interfaces [<P>] [--set-file <file|-> | --set "<text>"]',
   'record-commit':
     'Usage: tim record-commit [--cwd <dir>] [--project <label>] [--session <id>] [--hash <sha>] [--message <text>] [--diff <stat>] [--author <name>] [--date <iso>] [--branch <name>]',
   hook: 'Usage: tim hook <session-start|session-end|log|prompt-submit|claude-session-start|agent-session-start|claude-session-end|claude-stop|cursor-stop|codex-notify> [options]',
@@ -170,7 +171,8 @@ const COMMAND_HELP: Record<string, string> = {
   'hook claude-stop': 'Usage: tim hook claude-stop < Claude Stop JSON',
   'hook cursor-stop': 'Usage: tim hook cursor-stop < Cursor stop/sessionEnd JSON',
   'hook codex-notify': "Usage: tim hook codex-notify '<Codex agent-turn-complete JSON>'",
-  checkpoint: 'Usage: tim checkpoint --session <id> [--handoff-note <text>]',
+  checkpoint: 'Usage: tim checkpoint [--session <id>] [--handoff-note <text>] [--json]\n' +
+    'Without --session: the session of the calling agent (TIM_SESSION_ID, CLAUDE_CODE_SESSION_ID).',
   rebalance: 'Usage: tim rebalance --session <id> [--cwd <dir>]',
   statusline:
     'Usage: tim statusline [--cwd <dir>] [--session <id>]',
@@ -674,29 +676,73 @@ async function cmdResolveProject(args: string[]) {
   }
 }
 
+type SessionLookup =
+  | { ok: true; id: string; source: string; project: string; entry: Entry }
+  | { ok: false; message: string };
+
+/**
+ * The TIM session named by --session, else the calling agent's own (TIM_SESSION_ID,
+ * CLAUDE_CODE_SESSION_ID — both per process). The cwd-matched session cache is only a
+ * guess (another session in the same directory within the hour wins it): `writes`
+ * refuses it and names the candidate, a read labels it. An id TIM does not know is an
+ * error that says where the id came from. ~/.tim/claude-session is not read — nothing writes it.
+ */
+async function lookupSession(
+  store: TimStore,
+  flagSession: string | undefined,
+  cwd: string,
+  writes: boolean,
+): Promise<SessionLookup> {
+  const active = resolveActiveSession({ sessionIdArg: flagSession, cwd, useSessionCache: false })
+    ?? resolveActiveSession({ cwd, useEnv: false });
+  if (!active) {
+    return {
+      ok: false,
+      message: 'No session id: pass --session <id>. TIM_SESSION_ID and CLAUDE_CODE_SESSION_ID are unset, so this is not an agent session TIM can name.',
+    };
+  }
+  const guessed = active.source !== '--session' && active.source !== 'TIM_SESSION_ID' && active.source !== 'CLAUDE_CODE_SESSION_ID';
+  if (guessed) {
+    if (writes) {
+      return {
+        ok: false,
+        message: `No session id: TIM_SESSION_ID and CLAUDE_CODE_SESSION_ID are unset. ${active.source} guesses ${active.id} (the last session started in this directory within the hour), which may be another session's. Pass --session ${active.id} only if it is yours.`,
+      };
+    }
+    active.source = `guess: ${active.source}, last session started in this directory within the hour`;
+  }
+  const id = store.resolveSessionAlias(active.id);
+  const entry = await store.read(id, { includeChildren: false });
+  if (!entry || entry.metadata.kind !== 'session') {
+    return { ok: false, message: `TIM has no session ${active.id} (from ${active.source}).` };
+  }
+  const project = typeof entry.metadata.project_ref === 'string' ? entry.metadata.project_ref.trim() : '';
+  return { ok: true, id, source: active.source, project, entry };
+}
+
 async function cmdResolveSession(args: string[]) {
   const { flags } = parseArgs(args, {
     valueOptions: valueOptionsFor('resolve-session'),
   });
-  const sessionId = flags.session?.trim();
-  if (!sessionId) {
-    console.error('Usage: tim resolve-session --session <id> [--cwd <dir>] [--format label|directive|json]');
-    process.exit(1);
-  }
   const cwd = flags.cwd ?? process.cwd();
   const format = flags.format ?? 'label';
 
   const config = loadConfig();
   const store = new TimStore(getDbPath(config));
   try {
-    const entry = await store.read(sessionId);
-    if (!entry || entry.metadata.kind !== 'session') return;
-    const projectRef =
-      typeof entry.metadata.project_ref === 'string' ? entry.metadata.project_ref.trim() : '';
-    if (!projectRef) return;
+    const found = await lookupSession(store, flags.session?.trim() || undefined, cwd, false);
+    if (!found.ok) {
+      console.error(found.message);
+      process.exitCode = 1;
+      return;
+    }
+    const projectRef = found.project;
 
     if (format === 'json') {
-      console.log(JSON.stringify({ sessionId, project: projectRef, cwd }));
+      console.log(JSON.stringify({ sessionId: found.id, source: found.source, project: projectRef || null, cwd }));
+    } else if (!projectRef) {
+      console.error(`Session ${found.id} (from ${found.source}) is not bound to a project.`);
+      process.exitCode = 1;
     } else if (format === 'directive') {
       const binding = await resolveProjectBindingLabel(store, projectRef);
       // Automatic path as well — structure and open work only, see above.
@@ -1048,29 +1094,43 @@ async function cmdCheckpoint(args: string[]) {
   const { flags } = parseArgs(args, {
     valueOptions: valueOptionsFor('checkpoint'),
   });
-  const sessionId = flags.session;
-
-  if (!sessionId) {
-    console.error('Usage: tim checkpoint --session <id>');
-    process.exit(1);
-  }
 
   const config = loadConfig();
   const store = new TimStore(getDbPath(config));
 
   try {
-    const session = await store.read(sessionId);
+    const found = await lookupSession(store, flags.session?.trim() || undefined, process.cwd(), true);
+    if (!found.ok) {
+      console.error(`${found.message}\nUsage: tim checkpoint [--session <id>] [--handoff-note <text>]`);
+      process.exitCode = 1;
+      return;
+    }
+    const session = found.entry;
     const cwd =
-      typeof session?.metadata.cwd === 'string' && session.metadata.cwd.trim()
+      typeof session.metadata.cwd === 'string' && session.metadata.cwd.trim()
         ? session.metadata.cwd.trim()
         : process.cwd();
-    const summary = await runCheckpointWithSummarizerSpawn(store, sessionId, cwd, {
-      handoffNote: flags['handoff-note'],
-    });
-    console.log(JSON.stringify({ summary }, null, 2));
+    const note = flags['handoff-note'];
+    const summary = await runCheckpointWithSummarizerSpawn(store, found.id, cwd, { handoffNote: note });
+    if (flags.json === 'true') {
+      console.log(JSON.stringify({ summary }, null, 2));
+      return;
+    }
+    const exchanges = typeof summary.metadata.count === 'number' ? summary.metadata.count : 0;
+    console.log(checkpointConfirmation({
+      sessionId: found.id, source: found.source, project: found.project, noteChars: note?.length ?? 0, exchanges,
+    }));
   } finally {
     store.close();
   }
+}
+
+/** One line that says which session got the checkpoint, so nobody has to read JSON to know. */
+export function checkpointConfirmation(c: {
+  sessionId: string; source: string; project: string; noteChars: number; exchanges: number;
+}): string {
+  const note = c.noteChars > 0 ? `handoff note ${c.noteChars} chars` : 'no handoff note';
+  return `Checkpoint saved · session ${c.sessionId} (from ${c.source}) · project ${c.project || 'unbound'} · ${note} · ${c.exchanges} exchanges`;
 }
 
 async function cmdExport(args: string[]) {

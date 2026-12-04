@@ -49,8 +49,7 @@ export function readTimSessionCache(
   }
 }
 
-/** Active harness session id for MCP / statusline. */
-export function resolveActiveSessionId(options: {
+export interface ActiveSessionOptions {
   sessionIdArg?: string;
   envSessionId?: string;
   markerSession?: string;
@@ -61,27 +60,39 @@ export function resolveActiveSessionId(options: {
   useSessionCache?: boolean;
   /** Set false in daemon/HTTP contexts — env is daemon-global. */
   useEnv?: boolean;
-}): string | undefined {
+}
+
+/** The active harness session id and where it came from (for messages that name the source). */
+export function resolveActiveSession(
+  options: ActiveSessionOptions,
+): { id: string; source: string } | undefined {
   const fromArg = options.sessionIdArg?.trim();
-  if (fromArg) return fromArg;
+  if (fromArg) return { id: fromArg, source: '--session' };
 
   if (options.useEnv !== false) {
     // CLAUDE_CODE_SESSION_ID is the id Claude Code's hooks log under — without it a
-    // session in a cwd without marker has no id at all and can never bind.
-    const fromEnv =
-      options.envSessionId?.trim()
-      || process.env.TIM_SESSION_ID?.trim()
-      || process.env.CLAUDE_CODE_SESSION_ID?.trim();
-    if (fromEnv) return fromEnv;
+    // session in a cwd without marker has no id at all and can never bind. Both are
+    // per process, so parallel sessions in one directory each see their own.
+    const fromEnv = options.envSessionId?.trim();
+    if (fromEnv) return { id: fromEnv, source: 'harness env' };
+    for (const name of ['TIM_SESSION_ID', 'CLAUDE_CODE_SESSION_ID'] as const) {
+      const value = process.env[name]?.trim();
+      if (value) return { id: value, source: name };
+    }
   }
 
   if (options.useSessionCache !== false && options.cwd !== undefined) {
     const cached = readTimSessionCache(options.cacheMaxAgeMs, options.cwd);
-    if (cached?.session_id) return cached.session_id;
+    if (cached?.session_id) return { id: cached.session_id, source: timSessionCachePath() };
   }
 
   const fromMarker = options.markerSession?.trim();
-  if (fromMarker) return fromMarker;
+  if (fromMarker) return { id: fromMarker, source: '.tim-project marker' };
 
   return undefined;
+}
+
+/** Active harness session id for MCP / statusline. */
+export function resolveActiveSessionId(options: ActiveSessionOptions): string | undefined {
+  return resolveActiveSession(options)?.id;
 }

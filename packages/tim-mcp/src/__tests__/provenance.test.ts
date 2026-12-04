@@ -3,13 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  captureProvenance,
-  commitsSince,
-  commitsSinceCached,
-  clearCommitsSinceCache,
-  getCommitsSinceCacheStats,
-} from '../provenance.js';
+import { captureProvenance } from '../provenance.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -47,27 +41,5 @@ describe('provenance', () => {
     } finally {
       fs.rmSync(plain, { recursive: true, force: true });
     }
-  });
-
-  it('counts commits since a stored commit', () => {
-    expect(commitsSince(repo, firstCommit)).toBe(0);
-    fs.writeFileSync(path.join(repo, 'b.txt'), 'two');
-    git(repo, 'add', '.');
-    git(repo, 'commit', '-m', 'second');
-    expect(commitsSince(repo, firstCommit)).toBe(1);
-  });
-
-  it('returns null for an unknown commit', () => {
-    expect(commitsSince(repo, 'ffffffff')).toBeNull();
-  });
-
-  it('commitsSinceCached memoises by commit hash', () => {
-    clearCommitsSinceCache();
-    expect(commitsSinceCached(repo, firstCommit)).toBe(1);
-    expect(commitsSinceCached(repo, firstCommit)).toBe(1);
-    const stats = getCommitsSinceCacheStats();
-    expect(stats.misses).toBe(1);
-    expect(stats.hits).toBe(1);
-    clearCommitsSinceCache();
   });
 });

@@ -239,12 +239,15 @@ tim resolve-project --cwd ~/projects/tim --format directive
 
 ---
 
-### 5. `tim resolve-session --session <id> [--cwd <dir>] [--format label|directive|json]`
+### 5. `tim resolve-session [--session <id>] [--cwd <dir>] [--format label|directive|json]`
 
-Get project info for a specific session ID. Requires an active session ID.
+Print the project a session is bound to. Without `--session` it takes the calling agent's session
+(`TIM_SESSION_ID`, then `CLAUDE_CODE_SESSION_ID`). Without either, it falls back to `~/.tim/.session-cache`
+(last session started in this exact directory within the hour) and labels the `source` as `guess: …`;
+`--format json` names the `source`. An unknown or unbound session is an error on stderr with exit code 1.
 
 ```
-Usage: tim resolve-session --session <id> [--cwd <dir>] [--format label|directive|json]
+Usage: tim resolve-session [--session <id>] [--cwd <dir>] [--format label|directive|json]
 ```
 
 ---
@@ -316,8 +319,11 @@ tim project related [<P>]                       # neighbours (label, name, descr
 tim project relate [<A>] <B>                    # symmetric related edge; A defaults to this directory's project
 tim project unrelate [<A>] <B>
 tim project describe [<P>] "<1-3 sentences>"    # metadata.description, shown in briefing lines
-tim project interfaces [<P>] [--set "<text>"]   # show / upsert the Interfaces child entry (metadata.kind = interfaces)
+tim project interfaces [<P>]                    # print the Interfaces body to stdout; id + edit hint on stderr
+tim project interfaces [<P>] --set-file <f|->   # replace / create it from a file or stdin (--set "<text>" also works)
 ```
+
+One fact in the Interfaces entry → MCP `tim_update({id, replace:[{old, new}]})` or `append`; `--set-file` is for a full rewrite. `tim project interfaces > f`, edit, `--set-file f` round-trips (a pasted header line is dropped).
 
 Projects are named by label, alias or name in any spelling. Agents maintain these; the Interfaces entry is refreshed in the `tim-handoff` step when a session changes what the project exposes.
 
@@ -374,12 +380,17 @@ tim hook session-end --session $SESSION_ID
 
 ---
 
-### 12. `tim checkpoint --session <id>`
+### 12. `tim checkpoint [--session <id>] [--handoff-note <text>] [--json]`
 
-Manually trigger a checkpoint for a session — summarizes exchange batches.
+Manually trigger a checkpoint for a session — summarizes exchange batches and, with
+`--handoff-note`, stores the note. Without `--session` it takes the calling agent's session
+(`TIM_SESSION_ID`, then `CLAUDE_CODE_SESSION_ID`); it never writes to the session-cache guess, but names
+that candidate in the error. Prints one confirmation line
+(`Checkpoint saved · session <id> (from <source>) · project <P> · handoff note <n> chars · <m> exchanges`);
+`--json` prints the full result. An unknown session is an error, never a silent no-op.
 
 ```
-Usage: tim checkpoint --session <id>
+Usage: tim checkpoint [--session <id>] [--handoff-note <text>] [--json]
 ```
 
 ---

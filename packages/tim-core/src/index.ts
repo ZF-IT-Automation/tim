@@ -123,6 +123,8 @@ export interface WriteOptions {
 export interface UpdateOptions {
   /** Filesystem path of the project the entry belongs to; used to auto-detect coding task.vcs. */
   projectPath?: string;
+  /** Partial body edit (replace passages / append), applied to the stored body inside the write. */
+  bodyEdit?: import('./body-edit.js').BodyEdit;
 }
 
 export interface DecayOptions {
@@ -410,11 +412,13 @@ export {
 } from './config.js';
 export {
   readTimSessionCache,
+  resolveActiveSession,
   resolveActiveSessionId,
   timSessionCachePath,
   type TimSessionCache,
 } from './session-cache.js';
 export { SCHEMA_KINDS } from './schema-kinds.js';
+export { applyBodyEdit, BodyEditError, type BodyEdit } from './body-edit.js';
 export {
   BATCH_SUMMARY_MAX_CHARS,
   BATCH_SUMMARY_RENDER_CHARS,

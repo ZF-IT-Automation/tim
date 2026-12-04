@@ -21,6 +21,7 @@ import {
   type TimStore,
 } from 'tim-store';
 import { isClosedBugStatus, loadConfig, taskPriorityRank, type Entry } from 'tim-core';
+import { entryDrift, interfacesDrift } from './entry-drift.js';
 import { loadBriefStalenessLines } from './brief-staleness.js';
 import { readSummarizerHealth, summarizerHealthLines } from './summarizer-health.js';
 import type { DirectiveBriefing } from './marker.js';
@@ -362,13 +363,6 @@ function activeDaysSince(updatedAt: string, activeDays: string[]): number {
   return activeDays.filter(d => d > day).length;
 }
 
-/** FNV-1a of the task id: a stable ring position that does not depend on age or backlog size. */
-function rotationKey(id: string): number {
-  let h = 0x811c9dc5;
-  for (const ch of id) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
-  return h;
-}
-
 /** Marks a stale line; the id follows on every line (formatOpenWorkLine). */
 function taskStaleSuffix(entry: OpenWorkEntry): string {
   return entry.stale ? ` · stale since ${entry.updatedAt.slice(0, 10)}` : '';
@@ -396,15 +390,18 @@ interface OpenWorkEntry {
   task: { id: string; status?: string | null; priority?: string | null; title: string };
   updatedAt: string;
   stale: boolean;
+  /** in_progress only: the body claims a current state; say how far the repo moved since. */
+  driftSuffix?: string;
 }
 
 async function collectOpenWork(
   store: TimStore,
   projectLabel: string,
-): Promise<OpenWorkEntry[] & { activeDayCount?: number }> {
+): Promise<OpenWorkEntry[]> {
   const tasks = await store.getTasks();
   const project = await store.requireProject(projectLabel);
   const activeDays = store.getProjectActiveDays(project.id);
+  const repo = typeof project.metadata.path === 'string' ? project.metadata.path.trim() : '';
   const open = tasks.filter(task =>
     task.project_label === projectLabel && !(task.status && CLOSED_TASK_STATUSES.has(task.status)));
   // Work logged under a task or pointing at it keeps the task fresh, like editing it would.
@@ -427,10 +424,12 @@ async function collectOpenWork(
     // A future creation time (skewed peer) is not work done; see taskLastTouch.
     const loggedAt = logged <= new Date().toISOString() ? logged : '';
     const updatedAt = loggedAt > touched ? loggedAt : touched;
+    const drift = row && task.status === 'in_progress' && repo ? entryDrift(row, repo) : null;
     entries.push({
       task,
       updatedAt,
       stale: updatedAt ? activeDaysSince(updatedAt, activeDays) >= STALE_ACTIVE_DAYS : false,
+      ...(drift?.warning ? { driftSuffix: ` · ${drift.commitsSince} commits since update` } : {}),
     });
   }
   const superseded = new Set<string>();
@@ -438,18 +437,33 @@ async function collectOpenWork(
     members.sort((x, y) => y.createdAt.localeCompare(x.createdAt));
     for (const m of members.slice(members[0]!.keep)) superseded.add(m.id);
   }
-  const kept = entries.filter(e => !superseded.has(e.task.id));
-  return Object.assign(kept, { activeDayCount: activeDays.length });
+  return entries.filter(e => !superseded.has(e.task.id));
 }
 
-/** Staleness cannot be resolved automatically — only the agent can tell done from obsolete. */
-const STALE_TRIAGE_LINE =
-  `Stale = untouched over ${STALE_ACTIVE_DAYS}+ days of project work. Check before relying on it:`
-  + ' done → tim_update metadata.task.status "done"; still valid → tim_verify(id);'
-  + ' obsolete (code or log shows it) → tim_update irrelevant:true. Unsure → leave it and ask the user.';
+/** Ids of the project's stale open tasks — the same rule the briefing counts (tim_show with:"stale"). */
+export async function staleOpenTaskIds(store: TimStore, projectLabel: string): Promise<Set<string>> {
+  const all = await collectOpenWork(store, projectLabel);
+  return new Set(all.filter(e => e.stale).map(e => e.task.id));
+}
 
+/** Staleness cannot be resolved automatically — only the agent and the user can tell done from obsolete. */
+const STALE_VERDICTS =
+  'done → tim_update({id:[…], metadata:{task:{status:"done"}}}) · obsolete → tim_update({id:[…], irrelevant:true})'
+  + ' · still valid → tim_verify({id:[…]})';
+
+/** Up to this many stale tasks are listed by line; more collapse into one counted line. */
+const STALE_LIST_MAX = 3;
+
+const STALE_TRIAGE_LINE =
+  `Stale = untouched over ${STALE_ACTIVE_DAYS}+ days of project work; check with the user before relying on it: ${STALE_VERDICTS}.`;
+
+/**
+ * One line for a stale backlog: the count, where to list it, how to resolve it in three calls.
+ * Listing a rotating sample every day did not shrink the pile (P0083: 41 stale for weeks).
+ */
 function staleCollapseLine(count: number, oldestDate: string, projectLabel: string): string {
-  return `+ ${count} stale open task${count === 1 ? '' : 's'} (untouched since ${oldestDate}) — ${staleTasksDrillDown(projectLabel)}`;
+  return `${count} stale open tasks (untouched since ${oldestDate}), not listed. Bulk triage with the user: `
+    + `tim_show({what:"tasks", root:"${projectLabel}", with:"stale,looks-done", limit:100}), then one call per verdict: ${STALE_VERDICTS}.`;
 }
 
 function oldestStaleDate(entries: OpenWorkEntry[]): string {
@@ -480,39 +494,21 @@ export async function formatOpenWorkLines(
     return true;
   };
 
-  // Stable ring order (hash of the id), window start = floor(frac(day × golden ratio) × n).
-  // The golden-ratio sequence spreads evenly whatever n is, so the window never freezes while
-  // the backlog grows (an index offset d % n did). Steady backlog: every stale task shows within
-  // n work days (simulated worst 0.95·n with a window of 2). A backlog that grows by about the
-  // window size per day has no bound; its tasks stay in the collapse count meanwhile.
-  const previewCount = Math.min(fresh.length > 0 ? 2 : 3, stale.length);
-  const ring = [...stale].sort((a, b) => rotationKey(a.task.id) - rotationKey(b.task.id));
-  const start = Math.floor((((all.activeDayCount ?? 0) * 0.6180339887498949) % 1) * ring.length);
-  const rotated = [...ring.slice(start), ...ring.slice(0, start)];
-  const staleLines: string[] = [];
-  if (rotated.length > 0) {
-    staleLines.push(STALE_TRIAGE_LINE);
-    for (const entry of rotated.slice(0, previewCount)) {
-      staleLines.push(formatOpenWorkLine(entry.task, taskStaleSuffix(entry)));
-    }
-    const hidden = rotated.slice(previewCount);
-    if (hidden.length > 0) {
-      staleLines.push(staleCollapseLine(hidden.length, oldestStaleDate(hidden), projectLabel));
-    }
-  }
+  // Oldest first: the longest-untouched tasks are the likeliest to be done or obsolete.
+  const staleSorted = [...stale].sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+  const staleLines = staleSorted.length === 0 ? []
+    : staleSorted.length <= STALE_LIST_MAX
+      ? [STALE_TRIAGE_LINE, ...staleSorted.map(entry => formatOpenWorkLine(entry.task, taskStaleSuffix(entry)))]
+      : [staleCollapseLine(staleSorted.length, oldestStaleDate(staleSorted), projectLabel)];
 
-  // Reserve room for the stale block (or, if it can never fit, its one-line count) and the
-  // overflow count before fresh lines fill the budget: nothing disappears without a trace.
+  // Reserve room for the stale block and the overflow count before fresh lines fill the
+  // budget: nothing disappears without a trace.
   const overflowReserve = 80;
-  const fullStale = staleLines.reduce((n, l) => n + l.length + 1, 0);
-  const collapseAll = rotated.length > 0
-    ? staleCollapseLine(rotated.length, oldestStaleDate(rotated), projectLabel) : '';
-  const staleFits = fullStale + overflowReserve <= maxChars;
-  const staleReserve = staleFits ? fullStale : collapseAll.length + (collapseAll ? 1 : 0);
+  const staleReserve = staleLines.reduce((n, l) => n + l.length + 1, 0);
   const freshBudget = maxChars - staleReserve - overflowReserve;
   let shownFresh = 0;
   for (const entry of fresh) {
-    const line = formatOpenWorkLine(entry.task, '');
+    const line = formatOpenWorkLine(entry.task, entry.driftSuffix ?? '');
     if (shownFresh >= maxItems || used + line.length + 1 > freshBudget) break;
     tryPush(line);
     shownFresh += 1;
@@ -520,11 +516,12 @@ export async function formatOpenWorkLines(
   if (shownFresh < fresh.length) {
     tryPush(`+ ${fresh.length - shownFresh} more open task${fresh.length - shownFresh === 1 ? '' : 's'} — ${staleTasksDrillDown(projectLabel)}`);
   }
-  if (rotated.length === 0) return lines;
-  if (staleFits && used + fullStale <= maxChars) {
-    for (const line of staleLines) tryPush(line);
-  } else {
-    tryPush(collapseAll);
+  for (const line of staleLines) {
+    if (!tryPush(line) && staleSorted.length > 0) {
+      // Too tight for the listed block: the count alone, never nothing.
+      lines.push(`${staleSorted.length} stale open task${staleSorted.length === 1 ? '' : 's'} — tim_show({what:"tasks", root:"${projectLabel}", with:"stale"})`);
+      break;
+    }
   }
   return lines;
 }
@@ -602,8 +599,10 @@ export async function collectDirectiveBriefing(
 
   // Outside the token split. A quiet project still needs the warning, and
   // the lines must not shrink the previous-session or open-work budgets.
+  const interfaces = await interfacesDrift(store, projectLabel).catch(() => null);
   const staleBrief = [
     ...await loadBriefStalenessLines(store, projectLabel),
+    ...(interfaces?.warning ? [`⚠ Interfaces tim_read("${interfaces.id}"): ${interfaces.warning}`] : []),
     ...summarizerWatchLines(),
   ];
 

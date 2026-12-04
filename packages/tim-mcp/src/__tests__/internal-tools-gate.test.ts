@@ -120,6 +120,7 @@ const CORE_TOOLS = [
   'tim_delete',
   'tim_doctor',
   'tim_move_entry',
+  'tim_verify',
 ];
 
 function sorted(names: string[]): string[] {

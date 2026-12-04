@@ -62,6 +62,20 @@ describe('tim_load_project layout (C6)', () => {
     return text.slice(0, idx).split('\n').length;
   }
 
+  it('puts a drift warning on the Interfaces line, and the plain pointer otherwise', () => {
+    const render = (interfacesWarning?: string) => formatProjectOutput(
+      { project, children: [overview], truncated: false },
+      200, undefined, 'load', 3,
+      { tokenBudget: 12000, briefingContext: {
+        lastActivityDate: '2026-06-01', nowBlockLines: [], openTaskCounts: { open: 0, stale: 0 },
+        interfacesId: 'iface', ...(interfacesWarning ? { interfacesWarning } : {}),
+      } },
+    );
+    expect(render()).toContain('Interfaces: tim_read("iface") — what this project exposes; update it when');
+    expect(render('Possibly out of date: last updated 2026-11-09 (24 days ago), 643 commits in /r since.'))
+      .toContain('Interfaces: tim_read("iface") — ⚠ Possibly out of date: last updated 2026-11-09');
+  });
+
   it('hides superseded rules behind a count and drops a body that repeats the title', () => {
     const mk = (id: string, title: string, content: string) => ({
       id, parentId: 'rules', title, metadata: { type: 'rule' }, tags: ['#rule'], content,

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { TimStore } from 'tim-store';
+import { TimStore, getProjectInterfaces, setProjectInterfaces } from 'tim-store';
 import * as timCore from 'tim-core';
 import { recallUnits, runPromptSubmit } from '../prompt-submit.js';
 
@@ -395,4 +395,58 @@ describe('runPromptSubmit', () => {
       ]);
     });
   });
+
+describe('Interfaces passages in prompt recall', () => {
+  let dir: string;
+  let store: TimStore;
+  // Shape of a real 14 KB Interfaces entry: one topic per line, no blank lines, the answer
+  // far past the 12 parts and 1500 characters a recall used to look at.
+  const filler = (n: number) => `Topic ${n}: endpoint /api/v${n} serves the app; deploy via the usual script, see docs/topic-${n}.md. `.repeat(6);
+  const assets = 'Asset sheets: static/assets/prebuilt/<key>{,_layers,_thumb}.png. <key>_layers.png RGBA: R part index, G light, B ink, A figure. Rebuild: tools/bake_layers.py <key>. After repairing a prebuilt sheet run `app asset recopy <key>|all`.';
+  const body = [...Array.from({ length: 10 }, (_, n) => filler(n)), assets, ...Array.from({ length: 10 }, (_, n) => filler(n + 10))].join('\n');
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tim-iface-recall-'));
+    store = new TimStore(path.join(dir, 'test.db'));
+    const project = await store.createProject('P0097', { content: 'game' });
+    await setProjectInterfaces(store, 'P0097', body);
+    // Short entries that share a word crowd a long body out of the FTS pool.
+    for (let n = 0; n < 15; n++) {
+      await store.write(`Prebuilt asset idea ${n}\nSheets for fighter ${n}.`, { parentId: project.id, tags: ['#assets', '#idea'] });
+    }
+  });
+
+  afterEach(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a prompt naming the subsystem gets that passage, whole, with the entry id', async () => {
+    const iface = (await getProjectInterfaces(store, 'P0097'))!;
+    for (const prompt of [
+      'How are the prebuilt asset sheets layered, and how do I repair one?',
+      'Wie sind die prebuilt Asset Sheets geschichtet und wie repariere ich eins?',
+    ]) {
+      const result = await runPromptSubmit(store, { prompt, projectLabel: 'P0097', jev: false });
+      const line = result?.lines.find(l => l.startsWith('TIM erinnert (Interfaces'));
+      expect(line, prompt).toBe(`TIM erinnert (Interfaces, updated ${iface.updatedAt.slice(0, 10)}): ${assets} [${iface.id}]`);
+    }
+  });
+
+  it('a prompt that only grazes the entry gets nothing from it', async () => {
+    for (const prompt of [
+      'Deploy the app now',
+      'Bitte schreib die Release Notes für das Update, erwähne die neuen Sheets und dass das Deploy-Script jetzt schneller ist, und schick sie an Benni',
+    ]) {
+      const result = await runPromptSubmit(store, { prompt, projectLabel: 'P0097', jev: false });
+      expect(result?.lines.some(l => l.startsWith('TIM erinnert (Interfaces')) ?? false, prompt).toBe(false);
+    }
+  });
+
+  it('long bodies split at lines and lead with the best-matching part', () => {
+    expect(recallUnits(body, ['sheets', 'layered', 'repair'])[0]).toBe(assets);
+    expect(recallUnits('one\ntwo\nthree')).toEqual(['one', 'two', 'three']);
+  });
+});
+
 });

@@ -61,7 +61,17 @@ describe('tim project CLI', () => {
     out = run(['interfaces', 'P0940', '--set', 'CLI: one run']);
     expect(out.stdout).toContain('Interfaces set');
     out = run(['interfaces', 'P0940']);
-    expect(out.stdout).toContain('CLI: one run');
+    expect(out.stdout).toBe('CLI: one run\n');
+    expect(out.stderr).toMatch(/^\S+ · P0940 .*tim_update\(\{id:"\S+", replace/);
+
+    // Dump → edit → set back from stdin: no argv, no header in the body.
+    const id = out.stderr.split(' · ')[0]!;
+    const big = `CLI: one run\n${'x'.repeat(20_000)}`;
+    const piped = spawnSync(process.execPath,
+      [path.resolve(__dirname, '../../dist/cli.js'), 'project', 'interfaces', 'P0940', '--set-file', '-'],
+      { encoding: 'utf8', env: { ...process.env, TIM_DB_PATH: dbPath }, input: `${id} · P0940 old header\n${big}` });
+    expect(piped.stdout).toContain(`Interfaces set for P0940`);
+    expect(run(['interfaces', 'P0940']).stdout).toBe(`${big}\n`);
 
     out = run(['unrelate', 'P0940', 'P0941']);
     expect(out.stdout).toContain('Unrelated');
