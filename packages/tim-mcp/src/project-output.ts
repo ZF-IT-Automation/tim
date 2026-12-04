@@ -37,6 +37,8 @@ export interface BriefingRenderContext {
   relatedProjectLines?: string[];
   /** Node ID of this project's Interfaces entry, when it has one. */
   interfacesId?: string;
+  /** Set when the Interfaces entry drifted from the repo (see entryDrift). */
+  interfacesWarning?: string;
   /** P0000/Rules and its children — rules that bind every project. */
   globalRules?: { section: Entry; children: Entry[] };
 }
@@ -976,8 +978,10 @@ function formatProjectOutputWithTokenBudget(
       order: LOAD_BLOCK_ORDER.interfaces,
       lines: [
         '',
-        `Interfaces: tim_read("${ctx.interfacesId}") — what this project exposes; ` +
-          'update it when you change CLI, MCP tools, env, endpoints or files.',
+        ctx.interfacesWarning
+          ? `Interfaces: tim_read("${ctx.interfacesId}") — ⚠ ${ctx.interfacesWarning}`
+          : `Interfaces: tim_read("${ctx.interfacesId}") — what this project exposes; ` +
+            'update it when you change CLI, MCP tools, env, endpoints or files.',
       ],
     });
   }

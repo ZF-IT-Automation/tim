@@ -1,6 +1,7 @@
-import { loadConfig, buildPromptSearchQuery, askJev, jevNoul, type Entry, type JevQuestion } from 'tim-core';
+import { loadConfig, buildPromptSearchQuery, extractPromptTerms, askJev, jevNoul, type Entry, type JevQuestion } from 'tim-core';
 import {
   formatRelatedProjectLine,
+  getProjectInterfaces,
   INBOX_PROJECT_LABEL,
   isHarnessOnlyPrompt,
   matchActionVerbs,
@@ -100,16 +101,57 @@ function sentences(text: string): string[] {
   return out;
 }
 
-/** The parts Jev chooses the excerpt from: bullets of a summary, else paragraphs, else sentences. */
-export function recallUnits(text: string): string[] {
+/** Crude stem so "sheets"/"sheet", "layered"/"_layers", "repairing"/"repair" meet. */
+function stem(word: string): string {
+  const w = word.toLowerCase();
+  for (const suffix of ['ing', 'ed', 'es', 's', 'en', 'er', 'e']) {
+    if (w.endsWith(suffix) && w.length - suffix.length >= 4) return w.slice(0, -suffix.length);
+  }
+  return w;
+}
+
+function stems(text: string): Set<string> {
+  return new Set(text.split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(stem));
+}
+
+/** How many distinct prompt terms a passage contains (stemmed, any case). */
+export function termOverlap(text: string, terms: readonly string[]): number {
+  const words = stems(text);
+  return new Set(terms.map(stem).filter(t => words.has(t))).size;
+}
+
+/**
+ * The parts Jev chooses the excerpt from: bullets of a summary, else paragraphs, else lines,
+ * else sentences. With prompt terms, the best-matching parts come first — a long entry (a
+ * 14 KB Interfaces body) has its answer past the first 12 parts and the 1500 chars Jev reads.
+ */
+export function recallUnits(text: string, terms: readonly string[] = []): string[] {
   const t = text.trim();
   let units = t.split(/\n(?=\s*[-*] )/).map(u => u.trim()).filter(Boolean);
   if (units.length < 2) units = t.split(/\n{2,}/).map(u => u.trim()).filter(Boolean);
+  if (units.length < 2) units = t.split(/\n/).map(u => u.trim()).filter(Boolean);
   if (units.length < 2) units = sentences(t.replace(/\s+/g, ' '));
+  if (terms.length > 0 && t.length > JEV_BODY_CHARS) {
+    units = units
+      .map((u, i) => ({ u, i, score: termOverlap(u, terms) }))
+      .sort((a, b) => b.score - a.score || a.i - b.i)
+      .map(x => x.u);
+  }
   return units.slice(0, MAX_UNITS).map(u => excerpt(u, UNIT_CHARS));
 }
 
+/** The passage of a body that best matches the prompt; the head when nothing matches better. */
+function bestPassage(text: string, terms: readonly string[]): string {
+  return recallUnits(text, terms)[0] ?? text;
+}
+
+/** An Interfaces passage is the answer itself (one paragraph): shown whole, with its id. */
+const PASSAGE_CHARS = 1500;
+
 function recallLine(hit: Entry, text: string, maxLabel = Infinity): string {
+  if (hit.metadata.recall_passage === true) {
+    return `TIM erinnert (Interfaces, updated ${hit.createdAt.slice(0, 10)}): ${excerpt(hit.content, PASSAGE_CHARS)} [${hit.id}]`;
+  }
   const label = hit.title?.trim() || hit.id;
   // Dated, so a recalled summary reads as history, not as a current instruction.
   return `TIM erinnert (${hit.createdAt.slice(0, 10)}): ${excerpt(label, maxLabel)} — ${text}`;
@@ -129,9 +171,12 @@ export async function jevKeep(
 ): Promise<Array<{ hit: Entry; text: string }> | null> {
   // Secret entries are stored in plain text; they never leave the machine for a relevance check.
   const shareable = hits.filter(hit => !hit.metadata?.secret);
+  const terms = extractPromptTerms(prompt);
   const judged = await Promise.all(shareable.map(async hit => {
-    const body = hit.content || hit.title || '';
-    const units = recallUnits(body);
+    const full = hit.content || hit.title || '';
+    const units = recallUnits(full, terms);
+    // A long body is judged on its best-matching parts, not on its first 1500 characters.
+    const body = full.length > JEV_BODY_CHARS ? units.join('\n') : full;
     const questions: Record<string, JevQuestion> = { rel: { type: 'noul', instructions: relevance } };
     if (units.length > 1) {
       questions.focus = {
@@ -160,7 +205,9 @@ export async function jevKeep(
 async function jevRecallLines(prompt: string, hits: Entry[]): Promise<string[] | null> {
   const kept = await jevKeep(prompt, hits);
   return kept && kept
-    .map(j => `${recallLine(j.hit, j.text, 80)} [${j.hit.id}]`)
+    .map(j => j.hit.metadata.recall_passage === true
+      ? recallLine(j.hit, j.text)
+      : `${recallLine(j.hit, j.text, 80)} [${j.hit.id}]`)
     .filter((line, n, all) => all.indexOf(line) === n)
     .slice(0, JEV_TOP_K);
 }
@@ -204,6 +251,39 @@ function namedProjectLine({ root, label }: NamedProject): string {
     lastActivity: '',
     projectId: root.id,
   })}`;
+}
+
+/**
+ * The bound project's Interfaces entry as a recall candidate, cut to the passage the prompt is
+ * about. FTS ranks a 14 KB body below every short entry that shares a word, so it never made the
+ * pool. The bar: prompt terms specific to one passage — at least two, and a third of the prompt's.
+ */
+async function interfacesPassage(
+  store: TimStore,
+  projectLabel: string | undefined,
+  terms: readonly string[],
+): Promise<Entry | null> {
+  if (!projectLabel || terms.length < 2) return null;
+  const entry = await getProjectInterfaces(store, projectLabel).catch(() => null);
+  if (!entry || entry.metadata.secret) return null;
+  const lines = entry.content.split(/\n/).map(l => l.trim()).filter(Boolean);
+  const lineStems = lines.map(stems);
+  // Only terms that name something specific in this entry count: one that appears in more
+  // than two passages ("app", "live", "deploy") says nothing about which passage is meant.
+  const specific = [...new Set(terms.map(stem))]
+    .filter(t => lineStems.filter(words => words.has(t)).length <= 2);
+  const best = lines
+    .map((text, i) => ({ text, i, score: specific.filter(t => lineStems[i]!.has(t)).length }))
+    .sort((a, b) => b.score - a.score || a.i - b.i)[0];
+  // …and they carry the prompt: a third of its terms. A long prompt that grazes a passage with
+  // two words is about something else (11 of 35 real P0083 prompts without this, 0 with it).
+  const promptTerms = new Set(terms.map(stem)).size;
+  if (!best || best.score < Math.max(2, Math.ceil(promptTerms / 3))) return null;
+  // Dated by its last update: Interfaces describe now, not the day the entry was created.
+  return {
+    ...entry, title: 'Interfaces', content: best.text, createdAt: entry.updatedAt,
+    metadata: { ...entry.metadata, recall_passage: true },
+  };
 }
 
 /** Output of a slash command or `!` shell command, not something the user asked. */
@@ -250,6 +330,9 @@ async function computePromptContext(
   })))).flat();
   // Past turns stay reachable via tim_resume_topic / tim_search.
   hits = hits.filter(hit => !shouldSkipPromptRecall(hit));
+  const terms = extractPromptTerms(query);
+  const iface = await interfacesPassage(store, params.projectLabel, terms);
+  if (iface) hits = [iface, ...hits.filter(hit => hit.id !== iface.id)];
 
   // Without Jev, or when Jev does not answer, the reminders are exactly today's. Guard hits go
   // through the same round: two shared keywords are often chance in a long entry.
@@ -261,7 +344,7 @@ async function computePromptContext(
   if (judged) lines.push(...judged);
   else {
     for (const hit of hits) {
-      const line = recallLine(hit, excerpt(hit.content || hit.title));
+      const line = recallLine(hit, excerpt(bestPassage(hit.content || hit.title, terms)));
       if (!lines.includes(line)) lines.push(line);
       if (lines.length === RETRIEVAL_TOP_K) break;
     }

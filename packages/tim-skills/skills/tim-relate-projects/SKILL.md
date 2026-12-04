@@ -17,8 +17,8 @@ tim project related                       # neighbours of this directory's proje
 tim project relate game-harness           # this project ↔ Game Harness
 tim project relate MAIMO "game harness"   # any two projects
 tim project describe MAIMO "One to three sentences: what this project IS."   # project optional, defaults to this one
-tim project interfaces                    # show this project's Interfaces entry (node ID + text)
-tim project interfaces MAIMO --set "CLI: …; MCP tools: …; files: …; env: …"
+tim project interfaces                    # this project's Interfaces body (node ID on stderr)
+tim project interfaces MAIMO --set-file f # replace it from a file (- = stdin)
 tim project unrelate game-harness
 ```
 - Name projects by label (P0054), alias or name — case, `-`, `_` and spaces don't matter. No label lookup needed first.
@@ -27,13 +27,13 @@ tim project unrelate game-harness
 - Output always shows label + name: `Related P0054 MAIMO-RPG ↔ P0076 Game Harness`.
 - `relate` no-ops when already linked (either direction) or when A == B. `unrelate` drops the edge either way.
 - Archived neighbours stay hidden in briefings.
-- Interfaces = what the project exposes (CLI, MCP tools, files, env, APIs), kept in one child entry of the project root. Hand its node ID to workers; `--set` replaces the text in place.
+- Interfaces = what the project exposes (CLI, MCP tools, files, env, APIs), kept in one child entry of the project root. Hand its node ID to workers. One fact → `tim_update({id, replace:[{old, new}]})`, a new topic → `append`; `--set-file` replaces the whole text in place.
 
 ## Every relate: finish both sides
 `relate` alone is half the job — a neighbour without description or Interfaces is a bare name to the other side. Right after it, for **each** of the two projects:
 1. `tim project related` — no description → `tim project describe <P> "…"` (from README / package.json).
-2. `tim project interfaces <P>` — missing, or stale (commands/files the repo no longer has, changelog shape) → rewrite with `--set`. Source = the repo (`--help`, CLI dispatch, env reads), not memory. This session's own project: read its repo directly. The other project: a read-only worker in its repo collects it (skill `tim-cross-project`); you `--set` from its report. Shape: header with repo path, date and commit, then CLI / MCP / files / env / touchpoints with the neighbour.
-3. Text with `$`, backticks or `<…>` → write it to a file with a quoted heredoc (`<<'EOF'`), then `--set "$(cat file)"`.
+2. `tim project interfaces <P>` — missing, or stale (commands/files the repo no longer has, changelog shape) → rewrite with `--set-file`. Source = the repo (`--help`, CLI dispatch, env reads), not memory. This session's own project: read its repo directly. The other project: a read-only worker in its repo collects it (skill `tim-cross-project`); you `--set-file` from its report. Shape: header with repo path, date and commit, then CLI / MCP / files / env / touchpoints with the neighbour.
+3. Always write the text to a file (quoted heredoc `<<'EOF'` when it has `$`, backticks or `<…>`) and pass `--set-file file`, or pipe it to `--set-file -`. No `--set "<text>"`: argv breaks on long text and quoting.
 
 ## Work that touches another project
 Skill `tim-cross-project` — a worker in that project's repo, not this session.

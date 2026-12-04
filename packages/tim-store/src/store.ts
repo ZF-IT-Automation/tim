@@ -15,7 +15,7 @@ import type {
   TaskStatusValue,
 } from 'tim-core';
 import {
-  stripDeprecatedTags, resolveLWW, SCHEMA_KINDS, staleDays,
+  stripDeprecatedTags, resolveLWW, SCHEMA_KINDS, staleDays, applyBodyEdit, BodyEditError,
   loadConfig as loadTimConfig,
   resolveEntrySearchStatus,
   resolveBugStatusFromMetadata,
@@ -2240,6 +2240,11 @@ ${zeroExchangeFilter}
 
   /** Synchronous update for use inside `runExclusive` transactions. */
   updateSync(id: string, patch: Partial<Entry>, options?: UpdateOptions): Entry {
+    // A body edit reads the stored body and writes it back: hold the write lock across both,
+    // or a second session's change between the read and the write is lost.
+    if (options?.bodyEdit && !this.db.inTransaction) {
+      return this.db.transaction(() => this.updateSync(id, patch, options)).immediate();
+    }
     const existing = this.db.prepare('SELECT * FROM entries WHERE id = ?').get(id) as RowEntry | undefined;
     if (!existing) throw new Error(`Entry not found: ${id}`);
     assertEntryUnlocked(existing.metadata, id);
@@ -2262,6 +2267,11 @@ ${zeroExchangeFilter}
 
     if (patch.title !== undefined) {
       title = patch.title.trim();
+    }
+
+    if (options?.bodyEdit) {
+      if (patch.content !== undefined) throw new BodyEditError('send content (whole body) or a body edit, not both');
+      body = applyBodyEdit(existing.content, options.bodyEdit);
     }
 
     if (patch.content !== undefined) {

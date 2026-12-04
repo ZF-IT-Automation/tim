@@ -44,6 +44,7 @@ export {
   type PromptSubmitResult,
 } from './prompt-submit.js';
 export { runToolGuard, type ToolGuardParams } from './tool-guard.js';
+export { entryDrift, describesCurrentState, projectRepoPath, interfacesDrift, clearEntryDriftCache, type EntryDrift } from './entry-drift.js';
 export { isRiskyCommand, scrubCommand } from './risky-command.js';
 
 export {
@@ -102,7 +103,7 @@ export {
   type MarkerDiscoveryPolicy,
 } from './marker.js';
 
-export { collectDirectiveBriefing, clampSummary, recentExchanges, formatOpenWorkLines, buildNowBlock, countProjectOpenTasks, countProjectOpenBugs } from './session-briefing.js';
+export { collectDirectiveBriefing, clampSummary, recentExchanges, formatOpenWorkLines, buildNowBlock, countProjectOpenTasks, countProjectOpenBugs, staleOpenTaskIds } from './session-briefing.js';
 export { isSubstantiveSession, SUBSTANTIVE_MIN_EXCHANGES } from 'tim-store';
 
 export {

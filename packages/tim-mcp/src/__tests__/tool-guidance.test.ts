@@ -46,4 +46,28 @@ describe('MCP tool guidance', () => {
     expect(search.description).toContain('includeCommits');
     expect(search.schema.description).toContain('{results, returned, omitted, truncated}');
   });
+
+  it('briefing, drift and triage texts only tell agents to call tools they can see', () => {
+    const fs = require('node:fs') as typeof import('node:fs');
+    const path = require('node:path') as typeof import('node:path');
+    const pkgs = path.resolve(__dirname, '..', '..', '..');
+    const sources = [
+      'tim-hooks/src/session-briefing.ts',
+      'tim-hooks/src/entry-drift.ts',
+      'tim-mcp/src/project-output.ts',
+      'tim-cli/src/project.ts',
+    ];
+    const core = new Set<string>(CORE_MCP_TOOLS);
+    // ponytail: known gap, not fixed here — the old-handoff and session-list pointers name
+    // tim_resume_list, which the default (core) listing hides.
+    const known = new Set(['tim_resume_list']);
+    for (const rel of sources) {
+      const text = fs.readFileSync(path.join(pkgs, rel), 'utf8');
+      for (const [, name] of text.matchAll(/\b(tim_[a-z_]+)\(/g)) {
+        if (known.has(name!)) continue;
+        expect(core.has(name!), `${rel} tells agents to call ${name}`).toBe(true);
+      }
+    }
+  });
 });
+

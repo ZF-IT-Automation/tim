@@ -51,46 +51,47 @@ describe('formatOpenWorkLines stale handling', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('lists fresh first, then one triage line, two stale previews with ids, and a count', async () => {
+  it('collapses a stale backlog into one counted line with the bulk triage path', async () => {
     const lines = await formatOpenWorkLines(store, 'P0099', 12, 4000);
+    expect(lines).toHaveLength(2);
     expect(lines[0]).toContain('Fresh task');
-    expect(lines[1]).toMatch(/^Stale = /);
-    const previews = lines.filter(l => l.includes('Stale task'));
-    expect(previews).toHaveLength(2);
-    for (const l of previews) expect(l).toMatch(/· stale since 2026-01-0\d · \S+$/);
-    expect(lines.some(l => l.startsWith('+ 3 stale open tasks'))).toBe(true);
+    expect(lines[1]).toMatch(/^5 stale open tasks \(untouched since 2026-01-01\), not listed\. Bulk triage with the user: /);
+    expect(lines[1]).toContain('tim_show({what:"tasks", root:"P0099", with:"stale,looks-done", limit:100})');
+    expect(lines[1]).toContain('tim_verify({id:[…]})');
+    expect(lines.join('\n')).not.toContain('Stale task');
   });
 
-  it('rotates the preview each work day, so untriaged stale tasks all surface', async () => {
-    const seen = new Set<string>();
-    for (let day = 0; day < 10; day++) {
-      const lines = await formatOpenWorkLines(store, 'P0099', 12, 4000);
-      for (const id of staleIds) if (lines.some(l => l.endsWith(id))) seen.add(id);
-      await addWorkDay();
-    }
-    expect([...seen].sort()).toEqual([...staleIds].sort());
+  it('lists up to three stale tasks oldest first under the triage line', async () => {
+    await store.touchVerified([staleIds[3]!, staleIds[4]!]);
+    const lines = await formatOpenWorkLines(store, 'P0099', 12, 4000);
+    // Verified tasks are fresh again and list with the fresh ones.
+    expect(lines.slice(0, 3).map(l => l.replace(/ · \S+$/, ''))).toEqual([
+      '- [todo, P1] Fresh task', '- [todo, P2] Stale task 3', '- [todo, P2] Stale task 4',
+    ]);
+    expect(lines[3]).toMatch(/^Stale = /);
+    expect(lines.slice(4).map(l => l.replace(/ · stale since.*/, ''))).toEqual([
+      '- [todo, P2] Stale task 0', '- [todo, P2] Stale task 1', '- [todo, P2] Stale task 2',
+    ]);
   });
 
-  it('keeps rotating while the stale backlog grows by one task per work day', async () => {
+  it('the session-start block with a big backlog is shorter than the old rotating preview', async () => {
     const tasksSection = (await store.read(staleIds[0]))!.parentId!;
-    const seen = new Set<string>();
-    for (let day = 0; day < 30; day++) {
-      const extra = await store.write(`Late stale ${day}`, {
+    for (let n = 0; n < 36; n++) {
+      const extra = await store.write(`Old idea ${n} that nobody touched for weeks`, {
         parentId: tasksSection, metadata: { task: { status: 'todo', priority: 'low' } },
       });
       setTouch(extra.id, '2026-01-01T00:00:00.000Z');
-      const lines = await formatOpenWorkLines(store, 'P0099', 12, 4000);
-      for (const id of staleIds) if (lines.some(l => l.endsWith(id))) seen.add(id);
-      await addWorkDay();
     }
-    expect([...seen].sort()).toEqual([...staleIds].sort());
+    const text = (await formatOpenWorkLines(store, 'P0099', 12, 4000)).join('\n');
+    expect(text).toContain('41 stale open tasks');
+    // Old block for 41 stale: triage line + 2 previews + "+ 39 stale open tasks …" ≈ 750 chars.
+    expect(text.length).toBeLessThan(500);
   });
 
   it('a reorder is not a touch: the task stays stale', async () => {
     await store.setTaskOrder(staleIds[0]);
     const lines = await formatOpenWorkLines(store, 'P0099', 12, 4000);
-    expect(lines.some(l => l.startsWith('+ 3 stale open tasks') || l.endsWith(staleIds[0]))).toBe(true);
-    expect(lines.filter(l => l.includes('Stale task') || l.startsWith('+ '))).not.toHaveLength(0);
+    expect(lines.some(l => l.startsWith('5 stale open tasks'))).toBe(true);
     expect(lines.join('\n')).not.toMatch(/- \[todo, medium\] Stale task 0$/m);
   });
 
@@ -117,7 +118,7 @@ describe('formatOpenWorkLines stale handling', () => {
 
   it('keeps stale work visible when the budget is tight', async () => {
     const lines = await formatOpenWorkLines(store, 'P0099', 12, 700);
-    expect(lines.join('\n')).toMatch(/Stale = |\+ 5 stale open tasks/);
+    expect(lines.join('\n')).toMatch(/5 stale open tasks/);
   });
 
   it('counts fresh tasks that do not fit instead of dropping them', async () => {

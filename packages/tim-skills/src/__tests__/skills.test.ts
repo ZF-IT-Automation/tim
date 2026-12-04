@@ -180,6 +180,7 @@ describe('weak-model skills', () => {
       'tim_delete',
       'tim_doctor',
       'tim_move_entry',
+      'tim_verify',
     ]);
     for (const skill of listSkills()) {
       const text = `${skill.description}\n${skill.content}`;

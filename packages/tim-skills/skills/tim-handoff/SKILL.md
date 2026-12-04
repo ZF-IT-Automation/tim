@@ -12,15 +12,23 @@ Before `/clear`, leave a durable handoff so the next session starts better.
 1. **Git gate:** If you edited tracked files this session, ensure repos are clean (commit/stash) before handoff.
 2. **Handoff note:** Write it as `done: … | wip: … | next: …` and save it with the CLI:
    ```
-   tim checkpoint --session <sessionId> --handoff-note "done: … | wip: … | next: …"
+   tim checkpoint --handoff-note "done: … | wip: … | next: …"
    ```
-   Get the session id from
-   `~/.tim/claude-session`, or from the newest session of the bound project.
-3. **Tasks:** Update the project's Tasks section via `tim_update` (read → merge → update).
+   The CLI takes the session from the agent's environment (`TIM_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`).
+   Its last line says which got the note: `Checkpoint saved · session <id> (from …) · project <P> ·
+   handoff note <n> chars`. Check that the project is the one you worked on. Without an id in the
+   environment it refuses and names the last session started in this directory — a guess that may be
+   another session's; pass `--session <id>` only when you know it is yours. Never take an id from a
+   file or from "the newest session".
+3. **Tasks:** Status and priority are a metadata patch: `tim_update({id, metadata:{task:{status:"done"}}})`,
+   several tasks with one verdict in one call (`id: [ … ]`). Body text: `replace` / `append` (step 4).
 4. **Interfaces:** If this session changed what the project exposes — CLI commands or flags, MCP
    tools, env vars, endpoints or ports, files other tools read — bring the project's Interfaces
-   entry up to date: `tim project interfaces` shows it, `tim project interfaces --set "<full text>"`
-   replaces it (and creates it on first use). Done when the entry matches the code.
+   entry up to date. One fact → `tim_update({id, replace:[{old:"<exact passage>", new:"…"}]})`
+   (fails, and writes nothing, unless `old` matches exactly once); a new topic → `append`. The id is on
+   the first stderr line of `tim project interfaces`. A full rewrite: `tim project interfaces > f`,
+   edit `f`, `tim project interfaces --set-file f` (creates the entry on first use). Done when the
+   entry matches the code.
 5. Tell the user to `/clear` when the checkpoint confirms.
 
 ## What must survive

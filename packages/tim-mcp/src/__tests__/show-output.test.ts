@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { TimStore } from 'tim-store';
 import { childServerCwd, isolateChildServerCwd } from './helpers/child-server-workspace.js';
 isolateChildServerCwd();
 
@@ -580,4 +581,26 @@ describe('tim_show', () => {
     const entry = readPayload.entry ?? readPayload;
     expect(entry.metadata.task.status).toBe('todo');
   });
+
+  it('with:"stale" lists exactly the open tasks the briefing counts as stale', async () => {
+    const seed = new TimStore(dbPath);
+    const project = await seed.createProject('P0481', { content: 'stale filter' });
+    const tasks = await seed.write('Tasks', { parentId: project.id, metadata: { kind: 'section' } });
+    const old = await seed.write('Old forgotten task', { parentId: tasks.id, metadata: { task: { status: 'todo' } } });
+    await seed.write('Fresh task mentioning stale', { parentId: tasks.id, metadata: { task: { status: 'todo' } } });
+    seed.getDb().prepare("UPDATE entries SET created_at = ?, updated_at = ?, metadata = json_set(metadata, '$.touched_at', ?) WHERE id = ?")
+      .run('2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', old.id);
+    const sessions = await seed.write('Sessions', { parentId: project.id, metadata: { kind: 'sessions-root' } });
+    const session = await seed.write('s', { parentId: sessions.id, metadata: { kind: 'session' } });
+    for (let d = 1; d <= 8; d++) {
+      const ex = await seed.write(`turn ${d}`, { parentId: session.id, metadata: { kind: 'exchange' } });
+      seed.getDb().prepare('UPDATE entries SET created_at = ? WHERE id = ?').run(`2026-02-0${d}T10:00:00.000Z`, ex.id);
+    }
+    seed.close();
+
+    const text = (await client.callTool('tim_show', { what: 'tasks', root: 'P0481', with: 'stale' })).result!.content[0].text;
+    expect(text).toContain('Old forgotten task');
+    expect(text).not.toContain('Fresh task mentioning stale');
+  });
 });
+

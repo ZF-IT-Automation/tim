@@ -1,6 +1,6 @@
 # MCP tool inventory
 
-Implemented 2026-09-25: core listing. `ListTools` returns eleven tools by default: `tim_load_project`, `tim_read`, `tim_search`, `tim_write`, `tim_update`, `tim_show`, `tim_preview_briefing`, `tim_resume_topic`, `tim_delete`, `tim_doctor`, `tim_move_entry`. `TIM_MCP_TOOLS=all`, or `"mcp": { "tools": "all" }` in `~/.tim/config.json`, lists every registered tool; the env var wins when it is exactly `core` or `all`. `CallTool` still dispatches every tool. `TIM_EXPOSE_INTERNAL_TOOLS` does not change the list.
+Implemented 2026-09-25: core listing. `ListTools` returns twelve tools by default (`tim_verify` added 2026-12-03: the stale-task triage told agents to call it): `tim_load_project`, `tim_read`, `tim_search`, `tim_write`, `tim_update`, `tim_verify`, `tim_show`, `tim_preview_briefing`, `tim_resume_topic`, `tim_delete`, `tim_doctor`, `tim_move_entry`. `TIM_MCP_TOOLS=all`, or `"mcp": { "tools": "all" }` in `~/.tim/config.json`, lists every registered tool; the env var wins when it is exactly `core` or `all`. `CallTool` still dispatches every tool. `TIM_EXPOSE_INTERNAL_TOOLS` does not change the list.
 
 Counted 2026-09-25. Proposals only — this change removes `tim_read_project` and leaves every other tool registered.
 

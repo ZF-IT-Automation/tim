@@ -7,8 +7,8 @@ import {
   sessionHasHandoffNote,
   type TimStore,
 } from 'tim-store';
-import { buildNowBlock, countProjectOpenBugs, countProjectOpenTasks } from 'tim-hooks';
-import { formatRelatedProjectLine, getProjectInterfaces, listRelatedProjects } from 'tim-store';
+import { buildNowBlock, countProjectOpenBugs, countProjectOpenTasks, interfacesDrift } from 'tim-hooks';
+import { formatRelatedProjectLine, listRelatedProjects } from 'tim-store';
 import type { BriefingRenderContext, RecentSessionLine } from './project-output.js';
 
 /** Project whose Rules section binds every project's briefing. */
@@ -89,11 +89,12 @@ export async function buildBriefingRenderContext(
 
   const neighbours = await listRelatedProjects(store, projectLabel);
   const relatedProjectLines = neighbours.map(formatRelatedProjectLine);
-  const interfaces = await getProjectInterfaces(store, projectLabel).catch(() => null);
+  const interfaces = await interfacesDrift(store, projectLabel).catch(() => null);
   const globalRules = await loadGlobalRules(store, projectLabel);
 
   return {
     ...(interfaces ? { interfacesId: interfaces.id } : {}),
+    ...(interfaces?.warning ? { interfacesWarning: interfaces.warning } : {}),
     ...(globalRules ? { globalRules } : {}),
     lastActivityDate: stats.lastActivity,
     nowBlockLines,

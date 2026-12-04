@@ -68,6 +68,8 @@ import {
   maybeSpawnSummarizer,
   previewSessionStart,
   runPromptSubmit,
+  staleOpenTaskIds,
+  projectRepoPath,
 } from 'tim-hooks';
 import { startIdleSweepTimer, stopIdleSweepTimer } from './idle-sweep-timer.js';
 import { handleUncaughtException, handleStdioStreamError, isBrokenPipeError } from './process-error-guards.js';
@@ -337,9 +339,14 @@ const TimTraceSchema = z.object({
 });
 
 const TimUpdateSchema = z.object({
-  id: z.string(),
+  id: z.union([z.string(), z.array(z.string()).min(1).max(50)])
+    .describe('Entry id or label. An array (max 50) applies one metadata/irrelevant/tags patch to each entry — e.g. close or drop many tasks in one call; not with title/content/append/replace.'),
   title: z.string().optional().describe('Update entry title'),
-  content: z.string().optional().describe(`Replaces the whole body. ${CAVEMAN_STYLE_SHORT}`),
+  content: z.string().optional().describe(`Replaces the whole body; for part of it use replace/append. ${CAVEMAN_STYLE_SHORT}`),
+  replace: z.array(z.object({ old: z.string().min(1), new: z.string() })).min(1).optional()
+    .describe('Change passages in place, in order: each old must occur exactly once in the current body, else nothing is written and the error says why.'),
+  append: z.string().optional()
+    .describe('Text added after the body (blank line between). A follow-up to an entry goes here, not into a new entry.'),
   confidence: z.number().min(0).max(1).optional(),
   tags: z.array(z.string()).optional()
     .describe('Topic tags only. Deprecated status/priority tags are stripped — use metadata.task.status / metadata.task.priority.'),
@@ -639,7 +646,7 @@ const TimShowSchema = z.object({
     'Project label/alias/name; "" or "all" = all projects; omit = active',
   ),
   with: z.string().optional().describe(
-    'comma-separated AND filters: open,done,urgent,recent,looks-done,<tagname>,<free text>. looks-done only suggests; it does not filter or write.',
+    'comma-separated AND filters: open,done,urgent,recent,stale,looks-done,<tagname>,<free text>. stale = open tasks the briefing counts as stale. looks-done only suggests; it does not filter or write.',
   ),
   limit: z.number().min(1).max(100).optional().default(20),
 });
@@ -683,6 +690,7 @@ export const CORE_MCP_TOOLS = [
   'tim_search',
   'tim_write',
   'tim_update',
+  'tim_verify',
   'tim_show',
   'tim_preview_briefing',
   'tim_resume_topic',
@@ -802,7 +810,8 @@ export const TOOL_DEFS: Array<{
   {
     name: 'tim_update',
     description: 'Update an existing entry. Only provided fields are changed. content REPLACES ' +
-      'the whole body (it does NOT append — tim_read first, merge, then update). metadata MERGES ' +
+      'the whole body (tim_read first); replace (passages, each matched exactly once) and append ' +
+      'change part of it without a read-merge-write. metadata MERGES ' +
       'into the stored object key by key: top-level keys you send replace theirs, keys you omit ' +
       'stay, and a key sent as null is removed. System-managed fields (verified_at, touched_at, ' +
       'provenance) are preserved. For short flips (status, priority) send only the metadata patch, ' +
@@ -812,7 +821,7 @@ export const TOOL_DEFS: Array<{
   },
   {
     name: 'tim_verify',
-    description: 'Re-confirm entries as still valid without editing them. Stamps metadata.verified_at — clears the stale annotation on reads and the stale count in tim_health.',
+    description: 'Re-confirm entries as still valid without editing them (an id or up to 50). Stamps metadata.verified_at — clears the stale / out-of-date warning on reads and in the briefing.',
     schema: TimVerifySchema,
   },
   {
@@ -1044,7 +1053,8 @@ export const TOOL_DEFS: Array<{
     description:
       'Unified overview: tasks, errors, bugs, ideas, decisions, learnings, commits, sections, or all. ' +
       'Use root for project scope (omit=active, "all"=cross-project). ' +
-      'Use with for comma-separated AND filters (open,done,urgent,recent,looks-done,<tag>,<free text>). ' +
+      'Use with for comma-separated AND filters (open,done,urgent,recent,stale,looks-done,<tag>,<free text>); ' +
+      'stale = the open tasks the briefing counts as stale (7+ project work days untouched). ' +
       'looks-done is opt-in on what=tasks: a suggestion that some open tasks already look implemented, judged from evidence. It never writes status and does not run on project load or session start.',
     schema: TimShowSchema,
   },
@@ -1136,6 +1146,51 @@ function buildFormatProjectOptions(
   return { tokenBudget: budget.value, ...shared };
 }
 
+/**
+ * tim_update with an id array: one metadata / irrelevant / tags patch for each entry — the
+ * cheap path for closing, dropping or re-prioritising many tasks after a triage with the user.
+ * Body and title edits stay single-entry: the same text is never right for several entries.
+ */
+async function bulkUpdate(
+  store: TimStore,
+  ids: string[],
+  patch: { title?: string; content?: string; metadata?: Record<string, unknown>; tags?: string[]; irrelevant?: boolean; confidence?: number; visibility?: number },
+  body: { replace?: unknown; append?: unknown },
+  projectPath: string | undefined,
+  usageSid: string | null | undefined,
+) {
+  const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], isError: true as const });
+  if (patch.title !== undefined || patch.content !== undefined || body.replace !== undefined || body.append !== undefined) {
+    return fail('An id array takes metadata, irrelevant, tags, confidence or visibility only — edit titles and bodies one entry at a time.');
+  }
+  if (patch.metadata !== undefined) {
+    const bug = validateBugStatus(patch.metadata);
+    if (!bug.ok) return fail(bug.message);
+    if (patch.metadata.evidence !== undefined || patch.metadata.temporal !== undefined) {
+      return fail('metadata.evidence and metadata.temporal are per entry — update them one id at a time.');
+    }
+  }
+  if (patch.tags !== undefined) patch = { ...patch, tags: stripDeprecatedTags(patch.tags).clean };
+  const resolved: Entry[] = [];
+  const missing: string[] = [];
+  for (const raw of ids) {
+    const entry = await store.read(raw, { showIrrelevant: true, includeChildren: false });
+    if (entry) resolved.push(entry);
+    else missing.push(raw);
+  }
+  // All or nothing: a typo in one id must not leave half the verdicts applied.
+  if (missing.length > 0) return fail(`Entry not found: ${missing.join(', ')} — nothing was updated.`);
+  const updated = store.runExclusive(() =>
+    resolved.map(entry => store.updateSync(entry.id, patch as Partial<Entry>, { projectPath })));
+  bestEffortTelemetry('markReferenced', () => store.markReferenced(updated.map(e => e.id), usageSid ?? null));
+  return {
+    content: [{
+      type: 'text' as const,
+      text: formatToolResponse({ updated: updated.map(e => ({ id: e.id, title: e.title })), fields: Object.keys(patch) }),
+    }],
+  };
+}
+
 function truncText(s: string, max: number): string {
   const t = s.replace(/\s+/g, ' ').trim();
   if (t.length <= max) return t;
@@ -1162,11 +1217,19 @@ export async function presentReadEntry(
   entry: EntryWithChildren,
   includeBody: boolean,
   cwd: string,
+  nested: { repo?: string } | undefined = undefined,
 ): Promise<unknown> {
-  const annotated = annotateTrust(entry, cwd) as EntryWithChildren;
-  const nested = annotated.children;
-  const { children: _drop, ...withoutChildren } = annotated;
-  const base = summarizeEntry(withoutChildren, includeBody) as Record<string, unknown>;
+  // Drift is counted in the entry's own project repo — the caller's cwd only when the entry
+  // belongs to no project with a path. Children share the parent's repo and get no warning text.
+  const repo = nested ? nested.repo : (await projectRepoPath(store, entry.id)) ?? (cwd || undefined);
+  const annotated = annotateTrust(entry, repo, { warn: !nested }) as EntryWithChildren & { warning?: string };
+  const children = annotated.children;
+  const { children: _drop, warning, ...withoutChildren } = annotated;
+  // Warning first, so an agent skimming the result meets it before the content.
+  const base = {
+    ...(warning ? { warning } : {}),
+    ...(summarizeEntry(withoutChildren, includeBody) as Record<string, unknown>),
+  } as Record<string, unknown>;
   const evidence = await projectEntryEvidence(store, annotated.metadata as Record<string, unknown>);
   if (!isDefaultPresentedEvidence(evidence)) base.evidence = evidence;
   const temporal = await projectReadTemporal(
@@ -1175,9 +1238,9 @@ export async function presentReadEntry(
     annotated.metadata as Record<string, unknown>,
   );
   if (!isDefaultPresentedTemporal(temporal)) base.temporal = temporal;
-  if (nested && nested.length > 0) {
+  if (children && children.length > 0) {
     base.children = await Promise.all(
-      nested.map(child => presentReadEntry(store, child, includeBody, cwd)),
+      children.map(child => presentReadEntry(store, child, includeBody, cwd, { repo })),
     );
   }
   return base;
@@ -1662,6 +1725,19 @@ async function applyWith(
         // Reserved word. The suggestion runs after this filter; treating it as a
         // tag or an FTS term would hide every task that does not contain it.
         break;
+      case 'stale': {
+        // The briefing's rule (7+ project work days untouched), so this lists exactly what it counts.
+        const byProject = new Map<string, Set<string>>();
+        const keep: Entry[] = [];
+        for (const e of result) {
+          const label = store.getProjectLabel(e.id);
+          if (!label) continue;
+          if (!byProject.has(label)) byProject.set(label, await staleOpenTaskIds(store, label));
+          if (byProject.get(label)!.has(e.id)) keep.push(e);
+        }
+        result = keep;
+        break;
+      }
       default: {
         const tagForm = t.startsWith('#') ? t : `#${t}`;
         if (result.some(e => e.tags.includes(tagForm) || e.tags.includes(t))) {
@@ -2449,8 +2525,10 @@ export async function createMcpServer(
             if (includeChildren) {
               payload.children = depth === 1
                 ? []
-                : await Promise.all((rawChildren ?? []).map(child =>
-                  presentReadEntry(s, child, include_body, cwd)));
+                : await Promise.all((rawChildren ?? []).map(async child =>
+                  presentReadEntry(s, child, include_body, cwd, {
+                    repo: (await projectRepoPath(s, sec.id)) ?? (cwd || undefined),
+                  })));
               if (depth === 1) {
                 // children:[] alone reads as "empty section"; say what depth:1 left out.
                 // Same reader and options as a depth:2 read, so the count matches what it returns.
@@ -2826,8 +2904,11 @@ export async function createMcpServer(
         }
 
         case 'tim_update': {
-          const { id, ...patch } = TimUpdateSchema.parse(args);
+          const { id, replace, append, ...patch } = TimUpdateSchema.parse(args);
           const usageSid = await usageSessionId();
+          if (Array.isArray(id)) {
+            return bulkUpdate(s, id, patch, { replace, append }, callerProjectPath, usageSid);
+          }
           const resolved = await s.read(id, { showIrrelevant: true, includeChildren: false });
           if (!resolved) return errorResult(`Entry not found: ${id}`);
           if (patch.metadata !== undefined) {
@@ -2858,7 +2939,8 @@ export async function createMcpServer(
             tagWarnings = validateTagsDeprecated(patch.tags);
             patch.tags = stripDeprecatedTags(patch.tags).clean;
           }
-          const entry = await s.update(resolved.id, patch as Partial<Entry>, { projectPath });
+          const bodyEdit = replace || append ? { replace, append } : undefined;
+          const entry = await s.update(resolved.id, patch as Partial<Entry>, { projectPath, bodyEdit });
           bestEffortTelemetry('markReferenced', () =>
             s.markReferenced([entry.id], usageSid));
           // Ack with what changed, not the whole entry (see tim_write). The stored
@@ -2866,8 +2948,9 @@ export async function createMcpServer(
           const payload: Record<string, unknown> = {
             id: entry.id,
             title: entry.title,
-            updated: Object.keys(patch),
+            updated: [...Object.keys(patch), ...(replace ? ['replace'] : []), ...(append ? ['append'] : [])],
           };
+          if (bodyEdit) payload.bodyChars = entry.content.length;
           if (patch.metadata) {
             const stored = entry.metadata as Record<string, unknown>;
             payload.metadata = Object.fromEntries(
