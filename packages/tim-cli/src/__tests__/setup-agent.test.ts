@@ -1,10 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   buildCodexMcpConfig,
   buildSetupAgentPlan,
+  cmdSetupAgent,
   installCodexMcpConfig,
   replaceCodexTimMcpBlock,
 } from '../setup-agent.js';
@@ -21,6 +22,38 @@ describe('setup-agent planner', () => {
     expect(() => buildSetupAgentPlan({ host: 'codex' })).not.toThrow();
     expect(() => buildSetupAgentPlan({ host: 'cursor' })).not.toThrow();
     expect(() => buildSetupAgentPlan({ host: 'hermes' })).not.toThrow();
+  });
+});
+
+describe('setup-agent --dry-run skills report', () => {
+  async function dryRunSkills(host: string, delivery?: string): Promise<unknown> {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tim-setup-agent-'));
+    vi.stubEnv('HOME', home);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      if (delivery) {
+        fs.mkdirSync(path.join(home, '.tim'));
+        fs.writeFileSync(path.join(home, '.tim', 'config.json'), JSON.stringify({ skills: { delivery } }));
+      }
+      await cmdSetupAgent(['--host', host, '--dry-run']);
+      // A dry run writes nothing: no host dir appears.
+      expect(fs.readdirSync(home).filter(name => name !== '.tim')).toEqual([]);
+      return JSON.parse(String(log.mock.calls[0][0])).skills;
+    } finally {
+      log.mockRestore();
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  it('reports the copy the real run makes, also for Cursor', async () => {
+    expect(await dryRunSkills('cursor')).toEqual({ action: 'would-copy' });
+    expect(await dryRunSkills('claude')).toEqual({ action: 'would-copy' });
+  });
+
+  it('follows skills.delivery "mcp": no files for Claude Code, files for Codex', async () => {
+    expect(await dryRunSkills('claude', 'mcp')).toEqual({ action: 'would-remove-copies' });
+    expect(await dryRunSkills('codex', 'mcp')).toEqual({ action: 'would-copy' });
   });
 });
 

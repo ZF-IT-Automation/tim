@@ -372,7 +372,8 @@ describe('SessionManager', () => {
         '#custom', '#project', '#inbox', '#system',
       ]));
       expect(repeated).toEqual(repaired);
-      expect(await store.getStaging()).toHaveLength(1);
+      // The Inbox's Feedback section is staged beside it, also once.
+      expect((await store.getStaging()).map(record => record.key)).toEqual(['P0000', 'P0000-feedback']);
       const session = await sessions.startProjectSession({
         sessionId: 'inbox-repair-session',
         projectId: 'P0000',
@@ -416,7 +417,7 @@ describe('SessionManager', () => {
         '#system',
       ]);
       expect(repaired.updatedAt).not.toBe('2000-01-01T00:00:00.000Z');
-      const staging = await store.getStaging();
+      const staging = (await store.getStaging()).filter(record => record.key === 'P0000');
       expect(staging).toHaveLength(1);
       const payload = JSON.parse(staging[0]!.payload) as {
         title: string;

@@ -143,8 +143,58 @@ export function deriveCountersSync(
 
 const INBOX_PROJECT_TAGS = ['#project', '#inbox', '#system'] as const;
 
-/** Create or repair the reserved P0000 Inbox project atomically. */
+const FEEDBACK_SECTION_TITLE = 'Feedback';
+// Fixed, like the Inbox's own id: two devices that each create the section share one row
+// after sync. Two rows with this title would make "P0000/Feedback" ambiguous on both.
+const FEEDBACK_SECTION_ID = 'P0000-feedback';
+
+/** The Inbox section the tim-feedback skill drafts into: tim_write where "P0000/Feedback". */
+function ensureFeedbackSectionSync(store: TimStore): void {
+  // Any live child with the title serves, whoever made it.
+  if (store.getChildrenBySeqSync(INBOX_PROJECT_LABEL).some(child => child.title === FEEDBACK_SECTION_TITLE)) return;
+
+  const metadata = { kind: 'section', label: FEEDBACK_SECTION_TITLE };
+  const row = store.readSystemRepairEntrySync(FEEDBACK_SECTION_ID);
+  if (!row) {
+    // ponytail: the default Inbox and this section are staged with the current time, so a
+    // device that creates them before its first sync overwrites an older customised row on
+    // its peers (whole-row last-writer-wins). If that costs someone their text, stage the
+    // defaults with a timestamp that loses to any real write.
+    store.writeSync('TIM problems an agent noticed, drafted by the tim-feedback skill before anything is posted.', {
+      id: FEEDBACK_SECTION_ID,
+      parentId: INBOX_PROJECT_LABEL,
+      title: FEEDBACK_SECTION_TITLE,
+      metadata,
+    });
+    return;
+  }
+  if (row.parentId !== INBOX_PROJECT_LABEL) {
+    // Live outside the Inbox: moved, it stays where the user put it.
+    if (row.tombstonedAt === null) return;
+    // Deleted: back under the Inbox. A delete that synced to a device without the row
+    // leaves a bare one with no parent, title or metadata.
+    store.curate().moveEntry(row.id, INBOX_PROJECT_LABEL);
+  }
+  // Deleted, hidden or renamed: its id is taken, so the row itself comes back.
+  store.repairSystemEntrySync(row.id, {
+    title: FEEDBACK_SECTION_TITLE,
+    content: row.content,
+    tags: row.tags,
+    metadata,
+    irrelevant: false,
+    tombstonedAt: null,
+  });
+}
+
+/** Create or repair the reserved P0000 Inbox project and its Feedback section. */
 export async function ensureInboxProject(store: TimStore): Promise<Entry> {
+  const inbox = await ensureInboxRoot(store);
+  store.runExclusive(() => ensureFeedbackSectionSync(store));
+  return inbox;
+}
+
+/** Create or repair the P0000 root entry atomically. */
+async function ensureInboxRoot(store: TimStore): Promise<Entry> {
   return store.runExclusive(() => {
     const rewrites: Parameters<TimStore['stageEntryIdRewritesSync']>[1] = [];
     let existing = store.readSystemRepairEntrySync(INBOX_PROJECT_LABEL);

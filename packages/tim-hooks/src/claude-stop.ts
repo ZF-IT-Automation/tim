@@ -82,15 +82,11 @@ function turnIdentity(userUuid: string | null, assistantUuid: string | null, use
   return createHash('sha256').update(`${user}\0${assistant}`).digest('hex');
 }
 
-/**
- * Read a Claude Code transcript JSONL and return the last genuine user/assistant turn.
- * Skips isMeta, tool-only assistants and malformed lines. Long transcripts are read
- * from the tail — bailing on size logged nothing at all once a session got going.
- */
-export function readLastExchange(
+/** The last `maxBytes` of a transcript, whole lines only; null when it cannot be read. */
+export function readTranscriptTail(
   transcriptPath: string,
   maxBytes = MAX_TRANSCRIPT_BYTES,
-): TranscriptTurn | null {
+): string | null {
   let stat: fs.Stats;
   try {
     stat = fs.statSync(transcriptPath);
@@ -114,7 +110,20 @@ export function readLastExchange(
     return null;
   }
   // The window cuts mid-line; that first fragment is not a whole JSON record.
-  if (start > 0) raw = raw.slice(raw.indexOf('\n') + 1);
+  return start > 0 ? raw.slice(raw.indexOf('\n') + 1) : raw;
+}
+
+/**
+ * Read a Claude Code transcript JSONL and return the last genuine user/assistant turn.
+ * Skips isMeta, tool-only assistants and malformed lines. Long transcripts are read
+ * from the tail — bailing on size logged nothing at all once a session got going.
+ */
+export function readLastExchange(
+  transcriptPath: string,
+  maxBytes = MAX_TRANSCRIPT_BYTES,
+): TranscriptTurn | null {
+  const raw = readTranscriptTail(transcriptPath, maxBytes);
+  if (raw === null) return null;
 
   let pendingUser: { text: string; uuid: string | null } | null = null;
   // One turn emits many assistant records (text, thinking, tool_use); the text ones

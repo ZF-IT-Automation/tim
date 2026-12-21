@@ -1,47 +1,80 @@
 ---
 name: tim-handoff
-description: Prep for /clear — save a handoff note via the tim CLI checkpoint, update the open tasks, then clear. Use before ending long sessions.
+description: Saves this session's state to TIM before its context is lost. Brings the project's open tasks up to date and writes the handoff note the next context starts from. Use when the user says "handoff", "Übergabe", "wrap up" or "ich mach gleich /clear", is about to start a fresh session or switch tools, or when the context is nearly full or about to be compacted ("compact?", "guter Zeitpunkt für compact?", "compact oder handoff + clear?").
 ---
 
-# TIM Handoff
+# TIM handoff
 
-Before `/clear`, leave a durable handoff so the next session starts better.
+Move what only this context knows into TIM, so a context with no memory of it can continue
+without asking. `<P>` is the label of the project this session is bound to (like `P0042`): the
+session-start text names it and every `tim_load_project` result starts with it.
+
+- **The session ends** (fresh session, cleared context, tool switch): steps 1–5.
+- **The session continues past a compaction or a nearly full context**: steps 1–4, then "Compaction".
 
 ## Steps
 
-1. **Git gate:** If you edited tracked files this session, ensure repos are clean (commit/stash) before handoff.
-2. **Handoff note:** Write it as `done: … | wip: … | next: …` and save it with the CLI:
+1. **Git state.** In each repo you changed: `git status --short --branch`, `git log --oneline -1`.
+   Uncommitted and unpushed work stays as it is unless the user asks for a commit; the note names it.
+2. **Tasks.** `tim_show({ what: "tasks", with: "open", root: "<P>" })` lists the open tasks; each
+   line ends with the task id. Go through every line and record what this session changed. Use
+   the status words below exactly: any other word is stored and leaves the task open. Unsure
+   whether a task is finished: keep its status and name it in step 5.
+   - finished: `tim_update({ id: ["<id>", "<id>"], metadata: { task: { status: "done" } } })`,
+     all finished tasks in one call; dropped: the same with `"cancelled"`
+   - started, unfinished: `tim_update({ id: "<id>", metadata: { task: { status: "in_progress" } },
+     append: "<date> <what is done, what is left>" })`, one call per task
+   - open work without a task: `tim_write({ where: "<P>/Tasks", title: "…", content: "<why, how to verify>" })`
+3. **Lasting facts.** The note is one slot; the next note overwrites it. A decision or finding
+   that must last gets its own entry first, e.g. `tim_write({ where: "<P>/Decisions", title: "…",
+   content: "<choice, losing alternative, why>", metadata: { type: "decision" } })`, and the note
+   cites its id. Did this session change what the project exposes (CLI flags, MCP tools, env vars, endpoints,
+   files other tools read)? `tim project interfaces <P>` prints the Interfaces entry and the `tim_update` call
+   that edits one fact in it. To rewrite it whole: `tim project interfaces <P> > /tmp/interfaces.md`, edit
+   that file with your file tool, `tim project interfaces <P> --set-file /tmp/interfaces.md`.
+4. **Handoff note.** Write it as "The note" below says, then save it from a shell:
    ```
-   tim checkpoint --handoff-note "done: … | wip: … | next: …"
+   tim checkpoint --handoff-note "next: … | wip: … | done: …"
    ```
-   The CLI takes the session from the agent's environment (`TIM_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`).
-   Its last line says which got the note: `Checkpoint saved · session <id> (from …) · project <P> ·
-   handoff note <n> chars`. Check that the project is the one you worked on. Without an id in the
-   environment it refuses and names the last session started in this directory — a guess that may be
-   another session's; pass `--session <id>` only when you know it is yours. Never take an id from a
-   file or from "the newest session".
-3. **Tasks:** Status and priority are a metadata patch: `tim_update({id, metadata:{task:{status:"done"}}})`,
-   several tasks with one verdict in one call (`id: [ … ]`). Body text: `replace` / `append` (step 4).
-4. **Interfaces:** If this session changed what the project exposes — CLI commands or flags, MCP
-   tools, env vars, endpoints or ports, files other tools read — bring the project's Interfaces
-   entry up to date. One fact → `tim_update({id, replace:[{old:"<exact passage>", new:"…"}]})`
-   (fails, and writes nothing, unless `old` matches exactly once); a new topic → `append`. The id is on
-   the first stderr line of `tim project interfaces`. A full rewrite: `tim project interfaces > f`,
-   edit `f`, `tim project interfaces --set-file f` (creates the entry on first use). Done when the
-   entry matches the code.
-5. Tell the user to `/clear` when the checkpoint confirms.
+   - `Checkpoint saved · session <id> (from …) · project <P> · handoff note <n> chars · …`: saved.
+     Another project in that line: `tim_load_project({ label: "<P>", sessionId: "<id>" })`, save again.
+   - `No session id …` is normal outside Claude Code. Look your id up (a guessed id puts the note
+     on another session): `tim_search({ query: "<a few exact words of an earlier user message in
+     this conversation>", root: "<P>" })`, take the result that shows that message (`metadata.kind:
+     "exchange"`), `tim_read({ id: "<its id>", includeChildren: false })`, read
+     `metadata.sessionId`. Save again with `--session <that id>` added.
+   - No such result for two different messages: this host logs no sessions, no note can be saved.
+     Append its text to the task it continues (`tim_update` with `append`) and say so in step 5.
+     No shell: hand the user the full `tim checkpoint --session <id> --handoff-note "…"` command.
+5. **Report, then stop.** A few lines to the user: the task changes, that the note is saved, and
+   what needs their decision before the context goes (uncommitted or unpushed work, tasks you
+   could not classify). They can then start a fresh session (Claude Code: `/clear`; elsewhere a
+   new session or chat). End the turn there.
 
-## What must survive
+## Compaction
 
-The note is read by an agent with no memory of this session, so spend the words on what it cannot
-reconstruct — not on a tidy summary:
+The session continues, so step 5 changes:
 
-- **Unpushed or uncommitted work**, by branch and commit, and whether CI has seen it.
-- **A decision and why the alternative lost.** The next session will otherwise re-litigate it.
-- **What is deliberately parked** and on whose word — mark anything waiting on the user, so the
-  next agent does not "helpfully" start building it.
-- **What was measured versus assumed.** A claim nobody verified must say so.
-- **Backups and rollback paths** for anything destructive that was done.
+- Asked "compact or fresh session?": answer in one line. The next step needs the same files, hypotheses
+  or running jobs → compact. The work is finished, or the next task is elsewhere → handoff and a fresh session.
+- You cannot start a compaction yourself. Tell the user the state is saved and give them this line
+  for the compaction command where it takes instructions (Claude Code: `/compact <text>`), else
+  as their first message afterwards:
+  `After compaction: call tim_preview_briefing({ project: "<P>" }), read its "handoff:" line, call tim_read({ id: ["<each id it names>"], include_body: true }), continue with its next step.`
+- Nobody asked and the context is nearly full: say in one line that the state is saved, then go on.
 
-Keep it dense, not long, in caveman style (terse fragments, ids/hashes exact): ≤ 600 characters, one line per `done`/`wip`/`next`. A new note replaces the old one; it is not a changelog. Do not duplicate the automatic checkpoint's summary of what was discussed —
-that text is already rendered in the next briefing.
+## The note
+
+One line for a reader who knows nothing of this session: three `|`-separated parts, about 600
+characters, terse fragments, exact hashes and paths. `tim_load_project` shows the next session
+only the first 240 characters, so the order is fixed and the long entry ids go last:
+
+- `next:` the next step, exact enough to start: file, command, task by title (the briefing lists
+  open tasks with their ids). What waits on the user says so, and on whose word it was parked.
+- `wip:` what is half-done and where it lives: branch, commit, uncommitted files, whether CI has seen it.
+- `done:` only what `next` builds on, then the ids of entries to re-read (decision, spec).
+
+Add where they exist: a decision and why the alternative lost, what was measured versus only
+assumed, rollback paths for anything destructive. Before a compaction also: running background
+jobs and how they report back, the user's decisions of this session. Leave out the recap of what
+was discussed; TIM summarizes the session on its own.

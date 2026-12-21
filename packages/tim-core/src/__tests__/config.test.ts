@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { loadConfig, getConfigPath } from '../config.js';
+import { loadConfig, getConfigPath, getSkillsDelivery } from '../config.js';
 
 // os.homedir() honours $HOME on POSIX, so stubbing it redirects ~/.tim/config.json.
 describe('loadConfig summarizer defaults', () => {
@@ -81,5 +81,13 @@ describe('loadConfig summarizer defaults', () => {
   it('an explicitly empty chain is honoured (opt-out, not overridden)', () => {
     writeConfig({ summarizer: { chain: [] } });
     expect(loadConfig().summarizer?.chain).toEqual([]);
+  });
+
+  it('skills.delivery is "both" unless the config file sets "mcp" or "files"', () => {
+    expect(getSkillsDelivery(loadConfig())).toBe('both');
+    for (const [value, expected] of [['mcp', 'mcp'], ['files', 'files'], ['both', 'both'], ['MCP', 'both'], [true, 'both']]) {
+      writeConfig({ skills: { delivery: value } });
+      expect(getSkillsDelivery(loadConfig()), String(value)).toBe(expected);
+    }
   });
 });

@@ -21,9 +21,9 @@
     { "path": "packages/tim-sync-server" },
     { "path": "packages/tim-hooks" },
     { "path": "packages/tim-migrate" },
+    { "path": "packages/tim-skills" },
     { "path": "packages/tim-mcp" },
     { "path": "packages/tim-summarizer" },
-    { "path": "packages/tim-skills" },
     { "path": "packages/tim-cli" },
     { "path": "packages/tim-quality-benchmark" }
   ],

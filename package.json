@@ -27,6 +27,7 @@
     "clean": "rm -rf packages/*/dist packages/*/tsconfig.tsbuildinfo"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.20.0",
     "typescript": "^5.9.3",

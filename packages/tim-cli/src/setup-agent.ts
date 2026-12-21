@@ -1,11 +1,11 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { loadConfig, type TimConfigFile } from 'tim-core';
+import { getSkillsDelivery, loadConfig, type TimConfigFile } from 'tim-core';
 import { TimStore } from 'tim-store';
 import { HOST_TOOLS, buildTimMcpEntry, installMcpForHostTool, type HostTool } from './install.js';
 import type { TimMcpServerOptions } from './mcp-command.js';
-import { updateSkillsForHost } from './update-skills.js';
+import { hostGetsSkillFiles, updateSkillsForHost } from './update-skills.js';
 import { installHermesHooks } from './hermes-hooks-install.js';
 import { installClaudeHooks } from './claude-hooks-install.js';
 import { installCodexHooks } from './codex-hooks-install.js';
@@ -300,7 +300,8 @@ export async function cmdSetupAgent(args: string[]): Promise<void> {
   }
 
   const dryRun = flags['dry-run'] === 'true';
-  const dbPath = getDbPath(loadConfig());
+  const config = loadConfig();
+  const dbPath = getDbPath(config);
   const plan = buildSetupAgentPlan({ host });
   const tool = hostTool(host);
 
@@ -315,7 +316,8 @@ export async function cmdSetupAgent(args: string[]): Promise<void> {
         : host === 'codex'
           ? { action: 'would-install-toml', path: path.join(os.homedir(), '.codex', 'config.toml'), snippet: buildCodexMcpConfig(dbPath) }
           : { action: 'manual', reason: 'No JSON MCP installer exists for this host yet' },
-      skills: { action: host === 'cursor' ? 'manual' : 'would-copy' },
+      // Same rule as the real run (updateSkillsForHost); retired TIM skills are removed either way.
+      skills: { action: hostGetsSkillFiles(host, getSkillsDelivery(config)) ? 'would-copy' : 'would-remove-copies' },
       hooks: {
         action: host === 'hermes'
           ? 'would-install-hermes-session-cache-hook'
@@ -376,7 +378,7 @@ export async function cmdSetupAgent(args: string[]): Promise<void> {
       },
       nextSteps: [
         'Restart the agent host so MCP config and skills are reloaded.',
-        'Run the tim-mcp-smoke skill or call tim_stats through MCP.',
+        'Check the connection: call tim_doctor through MCP. If TIM misbehaves, use the tim-troubleshoot skill.',
       ],
     }, null, 2));
   } finally {

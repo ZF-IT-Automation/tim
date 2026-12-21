@@ -37,6 +37,9 @@ export async function cmdUpdateSkills(): Promise<void> {
   for (const c of result.copied) {
     console.log(`✓ ${c.skill} → ${c.target}`);
   }
+  for (const r of result.removed) {
+    console.log(`✗ ${r.skill} removed: ${r.target}`);
+  }
   for (const s of result.skipped) {
     console.log(`⊘ ${s}`);
   }

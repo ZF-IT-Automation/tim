@@ -57,7 +57,8 @@ describe('tim project CLI', () => {
     expect(out.stdout).toContain('Description set');
 
     out = run(['interfaces', 'P0940']);
-    expect(out.stdout).toContain('No interfaces recorded');
+    expect(out.stderr).toContain('No interfaces recorded');
+    expect(out.stdout).toBe('');
     out = run(['interfaces', 'P0940', '--set', 'CLI: one run']);
     expect(out.stdout).toContain('Interfaces set');
     out = run(['interfaces', 'P0940']);
@@ -112,6 +113,15 @@ describe('tim project CLI', () => {
 
       out = run(['describe', 'The first test project.'], inner);
       expect(out.stdout).toContain('Description set for P0940 One');
+
+      // A mistyped label is an error, not text for this directory's project.
+      out = run(['describe', 'P0999', 'Text for another project.'], inner);
+      expect(out.status).toBe(1);
+      expect(out.stderr).toContain('No project matches "P0999"');
+      const store = new TimStore(dbPath);
+      const project = await store.requireProject('P0940');
+      store.close();
+      expect(project.metadata.description).toBe('The first test project.');
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

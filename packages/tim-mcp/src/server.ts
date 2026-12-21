@@ -1,19 +1,14 @@
 #!/usr/bin/env node
 // TIM MCP Server
-// MCP stdio server with curation, session, and core memory tools.
+// MCP server (stdio, or one HTTP endpoint with --http) with curation, session, and core memory tools.
 
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
-import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
-import type { Express } from 'express';
-import type { Server as HttpServer } from 'node:http';
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from '@modelcontextprotocol/sdk/types.js';
+import { McpServer, createMcpHandler, type Tool } from '@modelcontextprotocol/server';
+import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio';
+import type { SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
+import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node';
+import { localhostHostValidation, localhostOriginValidation, toNodeHandler } from '@modelcontextprotocol/node';
+import { createServer, type Server as HttpServer } from 'node:http';
 import { z } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
 import {
   TimStore,
   SessionManager,
@@ -38,6 +33,7 @@ import { formatProjectOutput, type ProjectSchema, type FormatProjectOutputOption
 import { collectTopicResume, formatTopicResume } from './topic-resume.js';
 import {
   loadConfig,
+  getSkillsDelivery,
   resolveActiveSessionId,
   stripDeprecatedTags,
   SCHEMA_KINDS,
@@ -74,6 +70,7 @@ import {
 import { startIdleSweepTimer, stopIdleSweepTimer } from './idle-sweep-timer.js';
 import { handleUncaughtException, handleStdioStreamError, isBrokenPipeError } from './process-error-guards.js';
 import { tim_export, tim_import, inspectHmemManifest } from 'tim-migrate';
+import { SKILLS_DIR } from 'tim-skills';
 import { autoPush, autoPull, resetSyncCooldowns, loadConfig as loadSyncConfig, syncDbIdentity, syncOwnerActive } from 'tim-sync-client';
 import {
   validateWriteTags,
@@ -238,7 +235,7 @@ const TimWriteSchema = z.object({
   tags: z.array(z.string()).optional().default([])
     .describe('Topic tags only (#tim, #security). Status/priority tags (#todo, #done, #priority-*) are deprecated — use metadata.task.status / metadata.task.priority.'),
   visibility: z.number().optional().default(1),
-  metadata: z.record(z.unknown()).optional().default({}),
+  metadata: z.record(z.string(), z.unknown()).optional().default({}),
   force: z.boolean().optional().default(false)
     .describe('Bypass the near-duplicate title check and write anyway'),
 });
@@ -271,7 +268,7 @@ const TimSearchSchema = z.object({
   includeCommits: z.boolean().optional()
     .describe('Include git commit entries (metadata.kind commit). Omitted by default.'),
   // "at least one of query/tag" is checked in the handler, not with .refine():
-  // refine returns a ZodEffects and the tool registry takes a ZodObject.
+  // the handler answers in one sentence where a refine would dump the issue array.
 }).describe(
   'Returns {results, returned, omitted, truncated}. Results contain bounded excerpts; ' +
   'use tim_read for the full body.',
@@ -317,7 +314,7 @@ const TimLinkSchema = z.object({
     'related',
   ]),
   weight: z.number().min(0).max(1).optional().default(1.0),
-  metadata: z.record(z.unknown()).optional().default({}),
+  metadata: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
 const TimUnlinkSchema = z.object({
@@ -353,7 +350,7 @@ const TimUpdateSchema = z.object({
   visibility: z.number().optional(),
   irrelevant: z.boolean().optional()
     .describe('Set false to restore a soft-deleted entry, true to soft-delete'),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 const TimVerifySchema = z.object({
@@ -456,7 +453,7 @@ const TimRepairSectionSchema = z.object({
   dryRun: z.boolean().optional().default(false),
   moveChildrenFromIds: z.array(z.string()).optional().default([])
     .describe('Optional entry IDs to move under the section after ensuring it exists'),
-  metadata: z.record(z.unknown()).optional().default({}),
+  metadata: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
 const TimDoctorSchema = z.object({});
@@ -605,7 +602,7 @@ const TimTagRenameSchema = z.object({
 
 const TimCreateProjectSchema = z.object({
   label: z.string().describe('Project label, e.g. P0062'),
-  metadata: z.record(z.unknown()).optional().default({}),
+  metadata: z.record(z.string(), z.unknown()).optional().default({}),
   title: z.string().optional()
     .describe('Project name, e.g. "TIM — Theoretically Infinite Memory". Without it, the first line of content becomes the title.'),
   content: z.string().optional().describe('Project description (the body)'),
@@ -669,7 +666,7 @@ const TimErrorLogSchema = z.object({
   error: z.string().describe('Error message'),
   stack: z.string().optional().describe('Stack trace (optional)'),
   sessionId: z.string().optional().describe('Associated session ID (optional)'),
-  args: z.record(z.unknown()).optional().describe('Tool arguments (optional)'),
+  args: z.record(z.string(), z.unknown()).optional().describe('Tool arguments (optional)'),
 });
 
 const TimHealthSchema = z.object({
@@ -721,9 +718,22 @@ export interface ToolInputSchema {
  * A tool's parameters as JSON Schema. Shared by the ListTools handler and by
  * `tim viewer`, which builds its parameter forms from the same output — so a
  * form field can never describe a parameter the server would reject.
+ *
+ * Agents steer by this output, so the options pin what tools/list has always
+ * said: the OpenAPI 3.0 dialect, the caller's view (`io: 'input'`, where a
+ * defaulted parameter is not required), closed objects, and no bounds on
+ * `.int()` beyond the ones a schema states itself.
  */
 export function toolInputSchema(schema: z.ZodObject<z.ZodRawShape>): ToolInputSchema {
-  return zodToJsonSchema(schema, { target: 'openApi3' }) as ToolInputSchema;
+  return z.toJSONSchema(schema, {
+    target: 'openapi-3.0',
+    io: 'input',
+    override: ({ zodSchema, jsonSchema }) => {
+      if (zodSchema._zod.def.type === 'object') jsonSchema.additionalProperties = false;
+      if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) delete jsonSchema.maximum;
+      if (jsonSchema.minimum === Number.MIN_SAFE_INTEGER) delete jsonSchema.minimum;
+    },
+  }) as ToolInputSchema;
 }
 
 export const TOOL_DEFS: Array<{
@@ -731,6 +741,18 @@ export const TOOL_DEFS: Array<{
   description: string;
   schema: z.ZodObject<z.ZodRawShape>;
   internal?: boolean;
+  /**
+   * Hints a host acts on: Claude Code runs readOnlyHint tools in parallel and
+   * repeats idempotentHint tools after a reconnect. A wrong `true` is therefore
+   * a bug, and a tool that is not clearly one of these carries no hint.
+   * - readOnlyHint: the handler writes nothing to the database. tim_read and
+   *   tim_search insert read telemetry (recordRead), so they carry none.
+   * - destructiveHint: a call can delete entries or edges, or replace stored
+   *   text or tags that nothing else in TIM can bring back.
+   * - idempotentHint: a second identical call changes nothing except
+   *   modification timestamps.
+   */
+  annotations?: Tool['annotations'];
 }> = [
   {
     name: 'tim_read',
@@ -741,6 +763,8 @@ export const TOOL_DEFS: Array<{
       ' Evidence is omitted when authority is unknown, unrecorded, and has no sources. ' +
       'Temporal is omitted when state is current and there are no supersedes or contradictions.',
     schema: TimReadSchemaBase,
+    // Read telemetry (entry_usage) is the only write: memory content stays as it is, so hosts may run reads in parallel.
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_write',
@@ -773,6 +797,8 @@ export const TOOL_DEFS: Array<{
       ' Semantic metadata is omitted for a plain FTS search (provider not used, no fallback).' +
       ' Git commit entries are omitted unless includeCommits is true.',
     schema: TimSearchSchema,
+    // Same rule as tim_read: only read telemetry is written.
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_guard',
@@ -782,6 +808,7 @@ export const TOOL_DEFS: Array<{
       'Call BEFORE risky/expensive actions — returns warnings with ' +
       'entry ids to tim_read, or status "clear".',
     schema: TimGuardSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_delta',
@@ -789,6 +816,7 @@ export const TOOL_DEFS: Array<{
       '(created / updated / deleted entries). Supplement to the full ' +
       'project briefing, not a replacement.',
     schema: TimDeltaSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_link',
@@ -801,11 +829,14 @@ export const TOOL_DEFS: Array<{
       'Remove an edge. For supersedes edges, also restores managed temporal state when safe. ' +
       'Older edges without a stored prior-target snapshot require targetValidity.',
     schema: TimUnlinkSchema,
+    // A missing edge is a silent no-op.
+    annotations: { destructiveHint: true, idempotentHint: true },
   },
   {
     name: 'tim_trace',
     description: 'Follow an edge chain from a starting entry (BFS traversal).',
     schema: TimTraceSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_update',
@@ -818,26 +849,34 @@ export const TOOL_DEFS: Array<{
       'keep content out. Returns {id, title, updated} plus the stored values of the metadata ' +
       'keys you sent, not the entry.',
     schema: TimUpdateSchema,
+    // content, replace and metadata overwrite what was stored; append makes a repeat add the text twice.
+    annotations: { destructiveHint: true },
   },
   {
     name: 'tim_verify',
     description: 'Re-confirm entries as still valid without editing them (an id or up to 50). Stamps metadata.verified_at — clears the stale / out-of-date warning on reads and in the briefing.',
     schema: TimVerifySchema,
+    // A repeat only moves verified_at to the time of the repeat.
+    annotations: { idempotentHint: true },
   },
   {
     name: 'tim_delete',
     description: 'Delete an entry (soft: mark irrelevant, hard: tombstone).',
     schema: TimDeleteSchema,
+    annotations: { destructiveHint: true, idempotentHint: true },
   },
   {
     name: 'tim_delete_batch',
     description: 'Batch hard-delete entries by id (max 100). Skips missing ids.',
     schema: TimDeleteBatchSchema,
+    annotations: { destructiveHint: true, idempotentHint: true },
   },
   {
     name: 'tim_sync',
     description: 'Sync operations: push staging records, pull from remote, or check status.',
     schema: TimSyncSchema,
+    // push applies the caller's staging records, deletes included; pull applies the remote's.
+    annotations: { destructiveHint: true },
   },
   {
     name: 'tim_suppress',
@@ -850,16 +889,20 @@ export const TOOL_DEFS: Array<{
       'Run health diagnostics: broken links, orphans, FTS integrity, counts, and memory coverage. ' +
       'pendingRanges and coveredRanges default to the first 5 plus more; pass verbose:true for the lists the report already computed.',
     schema: TimHealthSchema,
+    // The FTS5 integrity-check is an INSERT statement that writes nothing.
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_stats',
     description: 'Content statistics: entry counts, content size aggregates, length buckets, and breakdown by metadata.kind.',
     schema: TimStatsSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_section_children',
     description: 'List direct children of a project section in compact form.',
     schema: TimSectionChildrenSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_export',
@@ -870,16 +913,20 @@ export const TOOL_DEFS: Array<{
     name: 'tim_import',
     description: 'Import entries from a .hmem SQLite file. Always call tim_import_manifest first, then tim_import with dryRun:true, then live import, then tim_import_audit. Never use raw SQL for hmem migration.',
     schema: TimImportSchema,
+    // An entry imported before, or matched by label with deduplicate, gets its title and body overwritten.
+    annotations: { destructiveHint: true },
   },
   {
     name: 'tim_import_manifest',
     description: 'Read a .hmem file without importing it: format, labels, titles, and node counts.',
     schema: TimImportManifestSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_project_structure',
     description: 'Return one project structure: root, direct sections, duplicate sections, loose direct children, and imported hmem provenance.',
     schema: TimProjectStructureSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_find_duplicates',
@@ -890,11 +937,13 @@ export const TOOL_DEFS: Array<{
     name: 'tim_import_audit',
     description: 'Post-import audit for hmem migrations: missing sections, duplicate sections, loose imported nodes, health issues, and repair suggestions.',
     schema: TimImportAuditSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_dry_run_move',
     description: 'Preview tim_move_entry impact without writing: current parent/depth, target parent/depth, descendant count, and cycle risk.',
     schema: TimDryRunMoveSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_repair_section',
@@ -905,11 +954,13 @@ export const TOOL_DEFS: Array<{
     name: 'tim_doctor',
     description: 'Run comprehensive diagnostics: config, DB, API connectivity.',
     schema: TimDoctorSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_session_start',
     description: 'Start a TIM session (idempotent). With projectId (or default P0000 Inbox), creates nested Sessions/Summary/Exchanges tree. Without a resolvable project the response lists recently active projects — follow its ACTION line to bind one.',
     schema: TimSessionStartSchema,
+    annotations: { idempotentHint: true },
   },
   {
     name: 'tim_resume_list',
@@ -917,6 +968,7 @@ export const TOOL_DEFS: Array<{
       'List resumable sessions of the bound project (most recent activity first) with date, tool, ' +
       'task summary, and exchange count. Follow the ACTION line: present to the user, then call tim_session_resume.',
     schema: TimResumeListSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_resume_topic',
@@ -929,6 +981,7 @@ export const TOOL_DEFS: Array<{
       'starts no session, mutates nothing. This is how you pick up past work; session start no longer ' +
       'injects it by recency.',
     schema: TimResumeTopicSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_preview_briefing',
@@ -937,6 +990,8 @@ export const TOOL_DEFS: Array<{
       'start hook emits plus the delta/update/cadence briefing. Creates no session, writes no marker, ' +
       'runs no configured hooks — use it to inspect a briefing, not to begin work.',
     schema: TimPreviewBriefingSchema,
+    // The update check may stamp updateCheckLastAt into ~/.tim/config.json; the database is untouched.
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_session_resume',
@@ -956,6 +1011,7 @@ export const TOOL_DEFS: Array<{
     description:
       'Return the next unsummarized batch of exchanges for a session (UUIDs + user/agent bodies). Summarizer reads this, writes a Batch node under Summary.',
     schema: TimShowUnsummarizedSchema,
+    annotations: { readOnlyHint: true },
     internal: true,
   },
   {
@@ -963,6 +1019,7 @@ export const TOOL_DEFS: Array<{
     description:
       'Scan ALL sessions and return every unsummarized batch. Use at startup for cleanup sweep of stale batches (crashed summarizer, missed triggers). No parameters needed.',
     schema: TimShowAllUnsummarizedSchema,
+    annotations: { readOnlyHint: true },
     internal: true,
   },
   {
@@ -970,6 +1027,7 @@ export const TOOL_DEFS: Array<{
     description:
       'Return batch-summary nodes that have only structural tags (#session-summary, #batch-summary) and no content hashtags. Use for re-tagging failed or legacy summaries.',
     schema: TimShowUntaggedSchema,
+    annotations: { readOnlyHint: true },
     internal: true,
   },
   {
@@ -977,6 +1035,7 @@ export const TOOL_DEFS: Array<{
     description:
       'Write an idempotent Batch summary node under the session Summary tree. Used by tim-summarizer CLI.',
     schema: TimWriteBatchSummarySchema,
+    annotations: { idempotentHint: true },
     internal: true,
   },
   {
@@ -985,6 +1044,7 @@ export const TOOL_DEFS: Array<{
       'Write the session-summary-root content field. Uses the given condensed `summary` when supplied, ' +
       'otherwise folds the batch-summary children. Called after tim-summarizer writes all batches.',
     schema: TimRollupSessionSummarySchema,
+    annotations: { idempotentHint: true },
     internal: true,
   },
   {
@@ -992,6 +1052,7 @@ export const TOOL_DEFS: Array<{
     description:
       'Record a git commit under the project Commits section. Idempotent by hash. Links to session via relates/implements when sessionId given.',
     schema: TimRecordCommitSchema,
+    annotations: { idempotentHint: true },
   },
   {
     name: 'tim_checkpoint',
@@ -1005,6 +1066,7 @@ export const TOOL_DEFS: Array<{
       'UserPromptSubmit hook: FTS retrieval (top-3) + guard warnings for action-like prompts. ' +
       'Returns context lines for harness injection. Kill-switch: hooks.promptSubmit.enabled.',
     schema: TimHookPromptSubmitSchema,
+    annotations: { readOnlyHint: true },
     internal: true,
   },
   {
@@ -1021,21 +1083,26 @@ export const TOOL_DEFS: Array<{
     name: 'tim_update_many',
     description: 'Batch-update irrelevant and/or favorite flags on multiple entries (flags only, never content).',
     schema: TimUpdateManySchema,
+    annotations: { idempotentHint: true },
   },
   {
     name: 'tim_tag_add',
     description: 'Add tags to an entry (deduplicated). Deprecated status/priority tags (#todo, #done, #priority-*) are skipped — use metadata.task.status / metadata.task.priority.',
     schema: TimTagAddSchema,
+    annotations: { idempotentHint: true },
   },
   {
     name: 'tim_tag_remove',
     description: 'Remove tags from an entry.',
     schema: TimTagRemoveSchema,
+    annotations: { idempotentHint: true },
   },
   {
     name: 'tim_tag_rename',
     description: 'Rename a tag across all entries (exact match only, safe for substring collisions).',
     schema: TimTagRenameSchema,
+    // Renaming onto a tag already in use merges the two; no call can split them again.
+    annotations: { destructiveHint: true, idempotentHint: true },
   },
   {
     name: 'tim_create_project',
@@ -1047,6 +1114,8 @@ export const TOOL_DEFS: Array<{
     description:
       'Load a project by label or alias and bind the session to it. Loading a different project re-binds the session there (follow the work) — pass bind:false for a cross-project read that leaves the binding alone. Work that changes or needs another project → a worker in its repo (skill tim-cross-project).',
     schema: TimLoadProjectSchema,
+    // No idempotentHint: when the session comes from the cwd marker, a repeat
+    // binds the next older session of that cwd.
   },
   {
     name: 'tim_show',
@@ -1057,6 +1126,7 @@ export const TOOL_DEFS: Array<{
       'stale = the open tasks the briefing counts as stale (7+ project work days untouched). ' +
       'looks-done is opt-in on what=tasks: a suggestion that some open tasks already look implemented, judged from evidence. It never writes status and does not run on project load or session start.',
     schema: TimShowSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_task_order',
@@ -1069,6 +1139,7 @@ export const TOOL_DEFS: Array<{
     name: 'tim_error_stats',
     description: 'Show error statistics: total errors, top errors, error rate, alert thresholds (>5 identical errors in 1h).',
     schema: TimErrorStatsSchema,
+    annotations: { readOnlyHint: true },
   },
   {
     name: 'tim_error_log',
@@ -1082,6 +1153,7 @@ export const TOOL_DEFS: Array<{
       'Associative memory recall for vague queries. Expands query variants, FTS5 pre-filters, ' +
       'then CLI-chain rerank. Read-only. Slower and costlier than tim_search — use when exact keywords are unknown.',
     schema: TimRememberSchema,
+    // No readOnlyHint although nothing is written: hosts run read-only tools in parallel, and each call starts an LLM CLI process.
   },
 ];
 
@@ -1892,7 +1964,7 @@ const DB_PATH = process.env.TIM_DB_PATH || loadConfig().dbPath || process.env.HO
 // - SQLite WAL mode: one writer, many readers; journal not blocked across readers
 // - tim-store sets synchronous=FULL and busy_timeout for write coordination
 // - systemd --user unit runs the single long-lived HTTP daemon (singleton)
-// - HTTP/SSE transport (eb4e39a) is the cross-process path; stdio is for
+// - the HTTP endpoint (/mcp) is the cross-process path; stdio is for
 //   in-process use (e.g. tests, tim-summarizer child processes)
 
 if (!CLI.http) {
@@ -2023,6 +2095,15 @@ async function writeEntry(
     const secPart = parts.slice(1).join('/').trim();
     if (!projPart || !secPart) {
       return { ok: false, message: `Invalid where shorthand '${where}' — expected P0062/Tasks` };
+    }
+    // The Inbox and its Feedback section are created by the first write that misses them,
+    // so where "P0000/Feedback" resolves on every install.
+    if (
+      projPart === INBOX_PROJECT_LABEL &&
+      secPart === 'Feedback' &&
+      (await s.resolveSectionByTitle(INBOX_PROJECT_LABEL, secPart)).status === 'not_found'
+    ) {
+      await ensureInboxProject(s);
     }
     const pr = await s.resolveProjectLabel(projPart);
     if (pr.status === 'ambiguous') {
@@ -2289,8 +2370,9 @@ function installProcessErrorGuards(): void {
 
 /**
  * Module-scope transport flag for helpers that live outside createMcpServer
- * (resolveRoots, usageSessionId). Set once by createMcpServer; false covers
- * the stdio default and any call before server construction.
+ * (resolveRoots, usageSessionId). Written by every createMcpServer call; a
+ * process serves one transport, so the value never changes. false covers the
+ * stdio default and any call before server construction.
  */
 let transportIsHttp = false;
 
@@ -2331,29 +2413,91 @@ function bestEffortTelemetry(label: string, fn: () => void): void {
   }
 }
 
-export async function createMcpServer(
-  options: { transportMode?: 'stdio' | 'http' } = {},
-): Promise<Server> {
-  const isHttp = options.transportMode === 'http';
-  transportIsHttp = isHttp;
+const SERVER_INFO = {
+  name: 'tim-mcp',
+  version: JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version as string,
+};
 
+/**
+ * The skills, read once per process by loadSkillCatalog. `skillNames` go into
+ * the instructions. `skillCatalog` is what every server instance serves; it
+ * stays undefined when `skills.delivery` is "files" or the folder cannot be
+ * loaded, and the server then runs without the Skills extension.
+ *
+ * ponytail: no reload. A skill file that changes on disk afterwards is refused
+ * (-32603) until the process restarts, which a TIM update asks for anyway;
+ * skillCatalog.reload() on a file watch if skills ever change under a running server.
+ */
+let skillCatalog: SkillCatalog | undefined;
+let skillNames: string[] = [];
+
+async function loadSkillCatalog(): Promise<void> {
+  try {
+    const catalog = await loadSkills(SKILLS_DIR);
+    skillNames = catalog.entries.map(skill => skill.frontmatter.name);
+    skillCatalog = getSkillsDelivery(loadConfig()) === 'files' ? undefined : catalog;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error(`[tim-mcp] skills are not served: ${reason.replace(/\s*\n\s*/g, ' ')}`);
+  }
+}
+
+/**
+ * The `instructions` a client hands its model next to the tool list. Plain
+ * text, kept to about 900 characters: every session of every host pays for it.
+ */
+function serverInstructions(): string {
+  const lines = [
+    'TIM is persistent project memory for AI agents: decisions, rules, tasks, learnings and session history in a local SQLite database.',
+    'Working loop: the session-start hook or tim_load_project binds the session to a project. Before asking the human what was decided, tried or left open, look it up with tim_search and tim_read. Record decisions, tasks and learnings with tim_write and tim_update as you go, not at the end.',
+    'About TIM itself: tim_doctor reports the live state; the shell command "tim --help" lists what only the CLI does (sync, snapshot, restore, export, agent setup).',
+  ];
+  if (skillNames.length > 0) {
+    lines.push(
+      `Skills, one task guide each: ${skillNames.join(', ')}.`
+        + (skillCatalog ? ' If your host does not list them as skills, read skill://<name>/SKILL.md with resources/read.' : ''),
+    );
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Work that belongs to the process, not to a server instance. It must stay out
+ * of createMcpServer, which runs once per stdio connection (plus a probe
+ * instance the SDK discards) and once per HTTP request.
+ */
+async function startProcess(): Promise<void> {
+  installProcessErrorGuards();
   try {
     await runAutoInit({ dbPath: DB_PATH });
   } catch {
     // Graceful degradation — server still starts.
   }
+  await loadSkillCatalog();
+  startIdleSweepTimer(getStore());
+}
 
-  const server = new Server(
-    {
-      name: 'tim-mcp',
-      version: JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version,
-    },
-    {
-      capabilities: {
-        tools: {},
-      },
-    }
-  );
+export function createMcpServer(
+  options: { transportMode?: 'stdio' | 'http' } = {},
+): McpServer {
+  const isHttp = options.transportMode === 'http';
+  transportIsHttp = isHttp;
+
+  // McpServer is the object SDK extensions attach to. Tools stay on its
+  // low-level server, capability included: TIM lists and dispatches its own
+  // registry, and handing `tools` to McpServer would install the SDK's tool
+  // handlers and advertise list-changed notifications TIM never sends.
+  const mcp = new McpServer(SERVER_INFO, {
+    instructions: serverInstructions(),
+    // Serves skills/list and skills/get, and every skill file as a skill:// resource.
+    extensions: skillCatalog ? [skillCatalog] : [],
+    // The tool list is the same for every client of this process and changes
+    // only when the user edits the TIM config, so a 2026-07-28 client may
+    // share it and keep it for five minutes.
+    cacheHints: { 'tools/list': { ttlMs: 300_000, cacheScope: 'public' } },
+  });
+  const server = mcp.server;
+  server.registerCapabilities({ tools: {} });
 
   // Resolve once per server instance — cwd / isHttp do not change for the process.
   const callerProjectPath = resolveCallerProjectPath(isHttp);
@@ -2372,7 +2516,7 @@ export async function createMcpServer(
   // dispatches by name, which the summarizer and hooks rely on. TIM_MCP_TOOLS=all,
   // or mcp.tools "all" in config, lists the full registry for maintenance agents.
   // The env var wins when it is exactly "core" or "all".
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler('tools/list', async () => {
     const config = loadConfig();
     const rememberEnabled = config.remember?.enabled !== false;
     const mode = resolveMcpToolsMode(process.env.TIM_MCP_TOOLS, config.mcp?.tools);
@@ -2383,15 +2527,15 @@ export async function createMcpServer(
     const tools = defs.map(def => ({
       name: def.name,
       description: def.description,
-      inputSchema: toolInputSchema(def.schema),
-      internal: def.internal,
+      inputSchema: toolInputSchema(def.schema) as Tool['inputSchema'],
+      ...(def.annotations && { annotations: def.annotations }),
     }));
     return { tools };
   });
 
   // ─── Tool Handler ────────────────────────────────────
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler('tools/call', async (request) => {
     const s = getStore();
     const { name, arguments: rawArgs } = request.params;
     const args = applyArgAliases(name, rawArgs);
@@ -3166,7 +3310,7 @@ export async function createMcpServer(
           const { format, targetPath } = TimExportSchema.parse(args);
           const exportFormat = format === 'md' ? 'text' : format;
           if (exportFormat === 'text') {
-            const md = tim_export(s, undefined, { format: 'text' });
+            const md = tim_export(s, undefined, { format: 'text' }) as string;
             return { content: [{ type: 'text', text: md }] };
           }
           const outPath = targetPath ?? path.join(os.tmpdir(), `tim-export-${Date.now()}.hmem`);
@@ -4042,17 +4186,13 @@ export async function createMcpServer(
     }
   });
 
-  startIdleSweepTimer(getStore());
-
-  return server;
+  return mcp;
 }
 
 export interface HttpServerHandle {
-  app: Express;
   httpServer: HttpServer;
   port: number;
   close: () => Promise<void>;
-  activeConnections: () => number;
 }
 
 export async function createHttpServer(options?: {
@@ -4061,57 +4201,37 @@ export async function createHttpServer(options?: {
 }): Promise<HttpServerHandle> {
   const host = options?.host ?? CLI.host;
   const port = options?.port ?? CLI.port;
-  const app = createMcpExpressApp({ host });
-  const transports = new Map<string, SSEServerTransport>();
-  const mcpServers = new Map<string, Server>();
 
-  app.get('/sse', async (_req, res) => {
-    try {
-      const transport = new SSEServerTransport('/messages', res);
-      const mcpServer = await createMcpServer({ transportMode: 'http' });
-      transports.set(transport.sessionId, transport);
-      mcpServers.set(transport.sessionId, mcpServer);
-      res.on('close', () => {
-        transports.delete(transport.sessionId);
-        mcpServers.delete(transport.sessionId);
-        void mcpServer.close().catch(() => {});
-      });
-      await mcpServer.connect(transport);
-    } catch (err) {
-      console.error('[tim-mcp] SSE connection error:', err);
-      if (!res.headersSent) {
-        res.status(500).end('Internal Server Error');
-      }
-    }
-  });
-
-  app.post('/messages', async (req, res) => {
-    const sessionId = req.query.sessionId as string | undefined;
-    if (!sessionId) {
-      res.status(400).end('Missing sessionId');
+  // Stateless: every request gets its own server instance, whether the client
+  // opened with `initialize` or speaks 2026-07-28. The handler reads and parses
+  // the JSON body itself and refuses anything above 4 MiB.
+  const mcp = createMcpHandler(() => createMcpServer({ transportMode: 'http' }));
+  const serveMcp = toNodeHandler(mcp);
+  // There is no auth, so on a loopback bind a browser page must not reach the
+  // endpoint through DNS rebinding or a cross-site request.
+  const guards = ['127.0.0.1', 'localhost', '::1'].includes(host)
+    ? [localhostHostValidation(), localhostOriginValidation()]
+    : [];
+  const httpServer = createServer((req, res) => {
+    if (!guards.every(allow => allow(req, res))) return; // the guard answered 403
+    if (req.url?.split('?')[0] !== '/mcp') {
+      res.writeHead(404).end('Not found');
       return;
     }
-    const transport = transports.get(sessionId);
-    if (!transport) {
-      res.status(404).end('Not found');
-      return;
-    }
-    await transport.handlePostMessage(req, res, req.body);
+    void serveMcp(req, res);
   });
 
-  installProcessErrorGuards();
+  await startProcess();
 
-  startIdleSweepTimer(getStore());
-
-  const httpServer = await new Promise<HttpServer>((resolve, reject) => {
-    const listener = app.listen(port, host);
-    listener.once('listening', () => resolve(listener));
-    listener.once('error', (err: NodeJS.ErrnoException) => {
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once('listening', resolve);
+    httpServer.once('error', (err: NodeJS.ErrnoException) => {
       if (err.code === 'EADDRINUSE') {
         console.error(`[tim-mcp] FATAL: Port ${port} already in use on ${host}`);
       }
       reject(err);
     });
+    httpServer.listen(port, host);
   });
 
   const addr = httpServer.address();
@@ -4120,27 +4240,19 @@ export async function createHttpServer(options?: {
 
   const close = async (): Promise<void> => {
     stopIdleSweepTimer();
-    for (const transport of transports.values()) {
-      try {
-        await transport.close();
-      } catch {
-        // Best-effort cleanup.
-      }
-    }
-    transports.clear();
-    await Promise.all(Array.from(mcpServers.values()).map(s => s.close().catch(() => {})));
-    mcpServers.clear();
+    await mcp.close();
     await new Promise<void>((resolve, reject) => {
       httpServer.close(err => (err ? reject(err) : resolve()));
+      // Shutdown must not depend on a handler that is still running (or hangs):
+      // its client sees a dropped socket.
+      httpServer.closeAllConnections();
     });
   };
 
-  return { app, httpServer, port: actualPort, close, activeConnections: () => mcpServers.size };
+  return { httpServer, port: actualPort, close };
 }
 
 export async function startServer(): Promise<void> {
-  installProcessErrorGuards();
-
   if (CLI.http) {
     let handle: HttpServerHandle;
     try {
@@ -4153,7 +4265,7 @@ export async function startServer(): Promise<void> {
     }
 
     console.error(
-      `TIM MCP server started (HTTP/SSE http://${CLI.host}:${handle.port}, DB: ${DB_PATH})`,
+      `TIM MCP server started (HTTP http://${CLI.host}:${handle.port}/mcp, DB: ${DB_PATH})`,
     );
 
     const shutdown = async (): Promise<void> => {
@@ -4166,9 +4278,15 @@ export async function startServer(): Promise<void> {
     return;
   }
 
-  const server = await createMcpServer();
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  await startProcess();
+  // Both eras on one pipe: a client that opens with `initialize` is served as
+  // before, a 2026-07-28 client gets server/discover and stateless requests.
+  serveStdio(() => createMcpServer(), {
+    // The SDK default closes the transport on a line above 10 MB, and the
+    // process then ends without an answer. A batch write can be larger.
+    transport: new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: Infinity }),
+    onerror: err => console.error('[tim-mcp] stdio:', err.message),
+  });
   console.error(`TIM MCP server started (DB: ${DB_PATH})`);
 
   // Parent (Cursor/Claude/Codex) death closes stdin. Exit instead of

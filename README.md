@@ -219,6 +219,60 @@ Put the key in `JEV_API_KEY` or in `~/.config/jev/env` (`JEV_API_KEY=sk-or-...`)
 Without a key, or when Jev does not answer, every one of these behaves exactly as
 before; failures are logged to `~/.tim/logs/jev.log`.
 
+## Feedback nudge
+
+In Claude Code, TIM adds one line to a prompt from time to time. It asks the agent to run
+the `tim-feedback` skill if a TIM tool, skill, hook or briefing failed or misled it in this
+session, and to ignore the line otherwise. The skill drafts a redacted report into
+`P0000/Feedback` in your local store and asks you before anything is posted to the public
+issue tracker. The first write to `P0000/Feedback` creates that section; a deleted or
+renamed one comes back on the next such write. The line travels with the "TIM erinnert"
+reminders, so `"hooks": {"promptSubmit": {"enabled": false}}` turns it off too. Subagents,
+team-up workers and sessions without a TIM project never get it. Keys in `~/.tim/config.json`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `feedback.everyN` | `30` | Nudge after every N logged exchanges of a session. `0` turns this trigger off. |
+| `feedback.contextTokens` | `120000` | Nudge once per session when the conversation reaches this many input tokens, read from the Claude Code transcript. `0` turns this trigger off. |
+| `feedback.autoPost` | `false` | `true` makes the line tell the agent to post the report without asking. |
+
+## Skills
+
+TIM ships eleven skills, one folder each (`SKILL.md` plus supporting files) in `packages/tim-skills/skills`:
+
+| Skill | Use |
+|---|---|
+| `tim-using` | Everyday rules: where an entry belongs, how to write, find and change it. |
+| `tim-continue` | Brief the human on the last session, or on one topic. |
+| `tim-handoff` | Save the session's state before its context is lost. |
+| `tim-new-project` | Create a project, bound to a directory or memory-only. |
+| `tim-project-curate` | Clean up one project's structure and tags. |
+| `tim-relate-projects` | Link two projects and keep both Interfaces entries current. |
+| `tim-cross-project` | Hand work in another project to a worker started there. |
+| `tim-secret-audit` | Mark secrets and check them before sharing, sync or export. |
+| `tim-learning` | Record a failure so that TIM's guards warn the next agent. |
+| `tim-feedback` | Report a fault in TIM itself. |
+| `tim-troubleshoot` | Diagnose and repair a TIM installation. |
+
+`tim update-skills` copies them into the skill directory of every agent host it finds (Claude Code, Codex, Cursor, Hermes, OpenCode, Gemini CLI); `tim setup-agent --host <host>` does it for one host. Every run also deletes TIM's copy of a skill it no longer ships: a real directory whose `SKILL.md` names the folder. Symlinks whose target exists, folders without such a `SKILL.md` and your own skills stay. After updating TIM, run `tim update-skills` once.
+
+### Skill delivery
+
+Skills reach an agent two ways: as files in the host's skill directory, and from the TIM MCP server through the MCP Skills extension (`io.modelcontextprotocol/skills`). `"skills": { "delivery": "..." }` in `~/.tim/config.json` picks:
+
+| Value | TIM MCP server | Skill files |
+|---|---|---|
+| `"both"` (default) | Serves the skills. | On every host. |
+| `"mcp"` | Serves the skills. | Not on Claude Code and OpenCode, which load skills from an MCP server; TIM's copies there are deleted. On every other host. |
+| `"files"` | Does not advertise skills. | On every host. |
+
+Any other value counts as `"both"`. The server reads the value and the skill files when it starts, so restart it after a change or an update; rerun `tim update-skills` for the files.
+
+- **Names.** A file copy is listed as `tim-using`. Claude Code lists a skill from the MCP server registered as `tim` as `tim:tim-using`, typed `/tim:tim-using`. With `"both"`, Claude Code and OpenCode can list each skill under both names; `"mcp"` removes the file copies.
+- **Why `"both"` is the default.** Claude Code loads MCP skills from v2.1.331 on and only over a 2026-07-28 connection. It does not load them in `claude -p`, in surfaces built on the Agent SDK, or with a custom `ANTHROPIC_BASE_URL`, and it asks once per skill version before the model may load one on its own. File copies work in all of these.
+- **Codex, Cursor, Hermes and Gemini CLI** load no skills from an MCP server and get files in every mode.
+- The server's `instructions` name the skills and, unless the mode is `"files"`, tell a host that lists none to read `skill://<name>/SKILL.md` with `resources/read`. Every skill file is such a resource.
+
 ## How TIM compares
 
 TIM focuses on **project work over time**: structured decisions and work items, session capture and handoff, retrieval, and tools to inspect and recover the store. Local storage and cross-client memory are valuable shared ideas, not features unique to TIM.

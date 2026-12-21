@@ -1,68 +1,69 @@
 # Target state of a curated TIM project
 
-The invariants a curated project tree satisfies. They are checkable, not
-aspirational — if you cannot check one, say so rather than assuming it passes.
+What the survey of the tim-project-curate skill is held against. Each rule is checked from that
+survey: the line under `Project schema:` in `tim doctor --project <P>`, the `── Sections (N) ──`
+list, and the `tim_read` results. A rule you could not check → say so in the report.
 
-Source of truth for section names and kinds:
-`tim-core/src/project-schema.ts` (`PROJECT_SCHEMA`) and
-`tim-core/src/schema-kinds.ts` (`SCHEMA_KINDS`).
+## Children of the project root
 
-## Project root
+| What | `metadata.kind` | Title |
+|---|---|---|
+| canonical section | `section` | Overview, Rules, Log, Decisions, Codebase, Usage, Bugs, Roadmap, Ideas, Tasks |
+| custom section | `section` | any other title; holds entries that fit none of the ten |
+| managed root | `sessions-root`, `commits-root` | Sessions, Commits; TIM adds them with the first session and the first recorded commit |
+| system node | `project-path`, `interfaces`, `curation` | `<device>: <path>`, `Interfaces`, `Duplicate: … ↔ …`, `Decay candidate: …` |
 
-- **R1** The root carries `metadata.kind: "project"` and `metadata.label`.
-- **R2** Every direct child of the root is a section: either `metadata.kind: "section"`
-  with a title from `PROJECT_SCHEMA`, or one of the managed roots `sessions-root` /
-  `commits-root`.
-- **R3** No loose direct children. Content nodes, session summaries, notes and import
-  leftovers belong in a section, not under the root.
-- **R4** Exactly one node per managed kind: one `sessions-root`, one `commits-root`.
-- **R5** At most one section per canonical title.
-- **R6** Managed sections are identified by `metadata.kind`, never by title. A node
-  titled "Sessions" or "Commits" carrying `kind: "section"` is a duplicate of the
-  managed root, no matter how plausible its body reads. Two identity rules for one
-  node is what generates duplicates in the first place.
-- **R7** A section whose title is a sentence (`Goal: …`, `Audience: …`,
-  `Deployment: …`) is an hmem import artifact, not a section. Its content belongs in
-  Overview or Context.
+- **R1** All ten canonical sections exist under exactly these titles. Doctor prints `✓ complete`;
+  `N missing: …` and `N mistitled: <old> → <new>` are deviations.
+- **R2** Each title occurs once. A duplicate shows as the same title twice in the Sections list,
+  or as a call that fails with `ambiguous section '<title>': <id>, <id>`. A line titled Sessions
+  or Commits in that list is a duplicate too: the managed roots are never listed.
+- **R3** Every child is one of the four rows. A listed child that is neither canonical nor a
+  system node is a custom section or a loose entry; doctor names those of kind `section`
+  after `custom (kept):`.
+- **R4** A loose entry is a root child with text in `summary` and no `children`. It belongs in
+  the section that fits it (C3). Its kind does not tell it apart: TIM stamps `kind: "section"`
+  on everything written directly under the root.
+- **R5** A custom section holds entries. With an empty `summary` and no `children` it is empty.
+- **R6** Managed roots and system nodes stay untouched: no move, retitle, delete or write on
+  them or below them.
 
-## Sessions subtree
+Canonical sub-sections stay as well, filled or not: Rules → Agent Rules, Git Rules, Style Rules,
+Do Not. Codebase → Modules (→ Functions), Stack, Entry Points, Dependencies. Usage → Install,
+Build, Test, Deploy.
 
-- **S1** The shape is `sessions-root → session → {Summary, Exchanges} → exchange-batch
-  → exchange`, with kinds `session`, `session-summary-root`, `exchanges-root`,
-  `exchange-batch`, `exchange`.
-- **S2** An `exchange-batch` with no children is legal **only as the last batch** of
-  its `Exchanges` node — that is the open batch the logger appends to next, and
-  `deriveCounters` already skips it.
-- **S3** An empty batch with siblings after it is missing content, not a stub.
-  Investigate it. Never delete it — the gap is the evidence.
-- **S4** Session summaries live under their session. A `#session-summary` node
-  directly under the project root is an import leftover (see R3).
+## Entries
 
-## Content
+- **C1** A canonical section or sub-section without entries is normal. Its `summary` is its
+  description.
+- **C2** An entry has text in `summary`, or `children`. With neither it is a stub.
+- **C3** An entry sits in the section that fits what it is and carries that section's markers:
 
-- **C1** Structural nodes (`SCHEMA_KINDS`) may have an empty body. They are
-  containers; emptiness is their normal state, and "many empty nodes" in a viewer is
-  usually this rather than data loss.
-- **C2** Every non-structural node has either a body or children. One with neither is
-  a stub: fill it, or delete it.
-- **C3** No duplicate content. Two nodes covering the same thing get merged into the
-  older one (it holds the inbound edges); the newer one is deleted.
+  | Section | Holds | `metadata` of its entries |
+  |---|---|---|
+  | Tasks | work still to do | `type: "task"`, `task: { status: "todo", priority: "medium" }` |
+  | Bugs | defects | `type: "bug"`, `bug: { status: "open" }` |
+  | Ideas | ideas nobody committed to | `type: "idea"`, `idea: { status: "new" }` |
+  | Decisions | a choice and its reason | `type: "decision"` |
+  | Log | finished work, one dated entry each | none of these |
+  | Overview, Rules, Codebase, Usage, Roadmap, custom | prose | none of these |
 
-## Why a project drifts out of this state
+  After a move, send the target row and remove what the source row set with `null`: `type`,
+  `task`, `bug`, `idea`, and `kind` on a former loose entry. Tasks → Log is
+  `metadata: { type: null, task: null }`; a loose entry → Bugs is
+  `metadata: { kind: null, type: "bug", bug: { status: "open" } }`. Where the entry already
+  carries the target's `task`, `bug` or `idea` object, leave that object out of the call so its
+  status survives.
 
-Knowing the mechanisms tells you which deviations to expect:
+  Exception: an entry whose `type` or `kind` is `learning`, `error` or `lesson` is a recorded
+  failure, filed in Usage or Log by the tim-learning skill. It fits there, and it keeps that
+  marker through every move and retype: TIM's guards find it by that marker.
+- **C4** No two entries cover the same thing.
 
-- **Mass `irrelevant` flags produce duplicate roots.** The managed-root lookup
-  (`getChildByKind`) filters `irrelevant = 0`. Any event that flags a project's
-  children invisible — a migration, a bad bulk update — makes the lookup miss the
-  existing root and create a second one. Repairing the flag afterwards leaves both.
-- **Title-identified repair produces duplicate sections.** Anything that creates
-  `Sessions`/`Commits` by title sits next to the kind-identified managed root (R6).
-- **Session start writes the skeleton before any content exists.** `Summary`,
-  `Exchanges` and `Batch 1` are written when the session opens. A session whose
-  logging hook never fires leaves that skeleton behind: an empty trailing batch (S2)
-  and a session that logged nothing. Count trailing versus interior empty batches
-  before reaping anything — only all-trailing is safe, and even then an empty session
-  still records that a session happened, so ask.
-- **hmem imports land content at root level.** Session summaries and sentence-titled
-  pseudo-sections (R3, R7) are the signature.
+## Below Sessions and Commits
+
+TIM writes and cleans these subtrees itself (R6). The nodes titled `Summary`, `Exchanges` and
+`Batch N` under a session are structure, empty or not. A session that never logged anything is
+removed by TIM once it is a day old; `tim sessions reap --dry-run --project <P>` prints what
+would go (`would reap 0` = nothing). A line starting with `suspicious` names a session that
+lost an exchange: report it, leave it.

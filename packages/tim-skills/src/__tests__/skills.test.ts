@@ -1,215 +1,108 @@
+// Structure of the shipped skill folders. The folders are the only copy of the
+// skills: the installer copies them and the MCP server serves them, so what is
+// checked here is what reaches an agent. Wording is not pinned.
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import {
-  TIM_USING_SKILL,
-  TIM_REMEMBER_SKILL,
-  TIM_SESSION_START_SKILL,
-  TIM_HANDOFF_SKILL,
-  TIM_HMEM_IMPORT_AUDIT_SKILL,
-  TIM_RELEASE_BETA_SKILL,
-  TIM_PROJECT_CURATE_SKILL,
-  TIM_SYNC_TRIAGE_SKILL,
-  TIM_SECRET_AUDIT_SKILL,
-  TIM_MCP_SMOKE_SKILL,
-  TIM_NEW_PROJECT_SKILL,
-  getSkill,
-  listSkills,
-} from '../index.js';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { TOOL_DEFS } from 'tim-mcp';
+import { RETIRED_SKILLS, SKILLS_DIR } from '../index.js';
 
-function lineCount(text: string): number {
-  return text.split('\n').length;
+const SKILLS = [
+  'tim-continue',
+  'tim-cross-project',
+  'tim-feedback',
+  'tim-handoff',
+  'tim-learning',
+  'tim-new-project',
+  'tim-project-curate',
+  'tim-relate-projects',
+  'tim-secret-audit',
+  'tim-troubleshoot',
+  'tim-using',
+];
+
+const FRONTMATTER = /^---\nname: (.+)\ndescription: (.+)\n---\n/;
+const TOOL_NAMES = new Set(TOOL_DEFS.map(def => def.name));
+
+/** Every entry below a skill folder, symlinks not followed. */
+function entries(skill: string): fs.Dirent[] {
+  return fs.readdirSync(path.join(SKILLS_DIR, skill), { withFileTypes: true, recursive: true });
 }
 
-describe('weak-model skills', () => {
-  it('tim-using has decision table and write example', () => {
-    expect(TIM_USING_SKILL.content).toContain('tim_write');
-    expect(TIM_USING_SKILL.content).toContain('tim_read');
-    expect(TIM_USING_SKILL.content).toContain('tim_search');
-    expect(lineCount(TIM_USING_SKILL.content)).toBeLessThanOrEqual(50);
+/** Path and text of every file in a skill folder. */
+function files(skill: string): { file: string; text: string }[] {
+  return entries(skill)
+    .filter(entry => entry.isFile())
+    .map(entry => {
+      const file = path.join(entry.parentPath, entry.name);
+      return { file, text: fs.readFileSync(file, 'utf8') };
+    });
+}
+
+describe('shipped skills', () => {
+  it('are exactly the eleven skills', () => {
+    expect(fs.readdirSync(SKILLS_DIR).sort()).toEqual(SKILLS);
   });
 
-  it('tim-remember contrasts remember vs search vs read', () => {
-    expect(TIM_REMEMBER_SKILL.content).toContain('tim_search');
-    expect(TIM_REMEMBER_SKILL.content).toContain('tim_read');
-    expect(TIM_REMEMBER_SKILL.content).toContain('tim_resume_topic');
-    expect(TIM_REMEMBER_SKILL.content).not.toContain('tim_remember');
-    expect(TIM_REMEMBER_SKILL.content).not.toContain('tim_guard');
-    expect(lineCount(TIM_REMEMBER_SKILL.content)).toBeLessThanOrEqual(50);
+  it('packs only index from dist, so stale output of the retired TypeScript mirror cannot ship', () => {
+    const root = path.join(SKILLS_DIR, '..');
+    // ponytail: `files` names dist/index.* alone; a second source module needs its own entry there.
+    expect(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).files).toEqual(['dist/index.*', 'skills/**/*']);
+    expect(fs.readdirSync(path.join(root, 'src')).filter(name => name.endsWith('.ts'))).toEqual(['index.ts']);
   });
 
-  it('tim-session-start covers lifecycle steps without model-driven exchange logging', () => {
-    expect(TIM_SESSION_START_SKILL.content).toContain('tim hook session-start');
-    expect(TIM_SESSION_START_SKILL.content).not.toContain('tim_session_start');
-    expect(TIM_SESSION_START_SKILL.content).toContain('tim_load_project');
-    expect(TIM_SESSION_START_SKILL.content).not.toContain('tim_session_log');
-    expect(TIM_SESSION_START_SKILL.content).toMatch(/hooks log exchanges automatically/i);
-    expect(lineCount(TIM_SESSION_START_SKILL.content)).toBeLessThanOrEqual(50);
+  it('no current skill carries a retired name', () => {
+    expect(SKILLS.filter(name => RETIRED_SKILLS.includes(name))).toEqual([]);
   });
 
-  it('tim-handoff describes checkpoint handoff flow', () => {
-    expect(TIM_HANDOFF_SKILL.content).toContain('handoff');
-    expect(TIM_HANDOFF_SKILL.content).toContain('checkpoint');
-    expect(lineCount(TIM_HANDOFF_SKILL.content)).toBeLessThanOrEqual(50);
-  });
+  describe.each(SKILLS)('%s', skill => {
+    const dir = path.join(SKILLS_DIR, skill);
 
-  it('tim-hmem-import-audit gives agents a post-import structure checklist', () => {
-    expect(TIM_HMEM_IMPORT_AUDIT_SKILL.content).toContain('tim import');
-    expect(TIM_HMEM_IMPORT_AUDIT_SKILL.content).not.toContain('tim_import');
-    expect(TIM_HMEM_IMPORT_AUDIT_SKILL.content).toContain('tim_load_project');
-    expect(TIM_HMEM_IMPORT_AUDIT_SKILL.content).toContain('tim_read');
-    expect(TIM_HMEM_IMPORT_AUDIT_SKILL.content).toContain('tim_update');
-    expect(TIM_HMEM_IMPORT_AUDIT_SKILL.content).toContain('direct SQL');
-    expect(TIM_HMEM_IMPORT_AUDIT_SKILL.content).toContain('Handoff');
-    expect(lineCount(TIM_HMEM_IMPORT_AUDIT_SKILL.content)).toBeLessThanOrEqual(50);
-  });
+    it('SKILL.md has a name and a description as its only frontmatter, one line each', () => {
+      const raw = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8');
+      const frontmatter = raw.match(FRONTMATTER);
+      expect(frontmatter, 'frontmatter must be exactly name and description').not.toBeNull();
+      const [, name, description] = frontmatter!;
+      expect(name).toBe(skill);
+      expect(name).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+      expect(description.length).toBeGreaterThanOrEqual(1);
+      expect(description.length).toBeLessThanOrEqual(1024);
+      expect(raw.replace(/\n$/, '').split('\n').length).toBeLessThanOrEqual(80);
+    });
 
-  it('tim-hmem-import-audit is discoverable via getSkill', () => {
-    expect(getSkill('tim-hmem-import-audit')?.name).toBe('tim-hmem-import-audit');
-  });
+    it('contains no symlink', () => {
+      expect(entries(skill).filter(entry => entry.isSymbolicLink()).map(entry => entry.name)).toEqual([]);
+    });
 
-  it('tim-new-project requires an explicit bound path or intentional memory-only mode', () => {
-    const packaged = readFileSync(
-      new URL('../../skills/tim-new-project/SKILL.md', import.meta.url),
-      'utf8',
-    );
-    const packagedParts = packaged.match(
-      /^---\nname: (.+)\ndescription: (.+)\n---\n\n([\s\S]*)$/,
-    );
-    const requiredGuidance = [
-      'tim_doctor',
-      "TIM_DB_PATH='<doctor-db-path>' tim new-project --path <absolute-path> --name <name>",
-      'memoryOnly=true',
-      'unknown cwd',
-      'do not guess',
-      'persistent',
-      "TIM_DB_PATH='/srv/Agent DB'\"'\"'s/tim.db' tim new-project",
-      'Replace every apostrophe with `\'"\'"\'`, then wrap the whole value in apostrophes',
-    ];
-
-    for (const guidance of requiredGuidance) {
-      expect(packaged).toContain(guidance);
-      expect(TIM_NEW_PROJECT_SKILL.content).toContain(guidance);
-    }
-    expect(packaged).toContain('Never use `memoryOnly=true` for an unknown cwd');
-    expect(TIM_NEW_PROJECT_SKILL.content).toContain('Never use `memoryOnly=true` for an unknown cwd');
-    expect(packagedParts?.[1]).toBe(TIM_NEW_PROJECT_SKILL.name);
-    expect(packagedParts?.[2]).toBe(TIM_NEW_PROJECT_SKILL.description);
-    expect(packagedParts?.[3]).toBe(TIM_NEW_PROJECT_SKILL.content);
-    expect(getSkill('tim-new-project')).toBe(TIM_NEW_PROJECT_SKILL);
-  });
-
-  it('tim-project-curate includes doctor binding fix order', () => {
-    const packaged = readFileSync(
-      new URL('../../skills/tim-project-curate/SKILL.md', import.meta.url),
-      'utf8',
-    );
-    const requiredGuidance = [
-      'unbound',
-      'label-mismatch',
-      'tim bind-project',
-      'never overwrite a mismatched marker without explicit user decision',
-    ];
-
-    for (const guidance of requiredGuidance) {
-      expect(packaged).toContain(guidance);
-      expect(TIM_PROJECT_CURATE_SKILL.content).toContain(guidance);
-    }
-  });
-
-  it('tim-hmem-import-audit requires binding and prohibits hand-written markers', () => {
-    const packaged = readFileSync(
-      new URL('../../skills/tim-hmem-import-audit/SKILL.md', import.meta.url),
-      'utf8',
-    );
-    const requiredGuidance = [
-      'tim bind-project',
-      'memory-only',
-      'never hand-write `.tim-project`',
-    ];
-
-    for (const guidance of requiredGuidance) {
-      expect(packaged).toContain(guidance);
-      expect(TIM_HMEM_IMPORT_AUDIT_SKILL.content).toContain(guidance);
-    }
-    expect(lineCount(TIM_HMEM_IMPORT_AUDIT_SKILL.content)).toBeLessThanOrEqual(50);
-  });
-
-  it('migration and beta ops skills are concise and tool-oriented', () => {
-    const expectations = [
-      [TIM_RELEASE_BETA_SKILL, ['npm pack --dry-run', 'git tag', 'tim snapshot']],
-      [TIM_PROJECT_CURATE_SKILL, ['tim consolidate find-duplicates', 'tim_write', 'tim_move_entry']],
-      [TIM_SYNC_TRIAGE_SKILL, ['tim sync status', 'TIM_SYNC_PASSPHRASE']],
-      [TIM_SECRET_AUDIT_SKILL, ['metadata.secret', 'tim secret', 'tim export']],
-      [TIM_MCP_SMOKE_SKILL, ['tools/list', 'tim_doctor', 'tim_write']],
-    ] as const;
-
-    for (const [skill, needles] of expectations) {
-      for (const needle of needles) expect(skill.content).toContain(needle);
-      expect(lineCount(skill.content)).toBeLessThanOrEqual(50);
-      expect(getSkill(skill.name)?.name).toBe(skill.name);
-    }
-  });
-
-  // The two lines that keep this skill from doing damage. An unscoped rename
-  // rewrites every project — measured, #handoff meant different things in four
-  // of them — and the head-word families it must not touch look exactly like
-  // the ones it should merge.
-  it('tag inventory insists on the project scope and on leaving real siblings alone', () => {
-    const skill = getSkill('tim-tag-inventory');
-    expect(skill).toBeDefined();
-    expect(skill!.content).toContain('tim doctor');
-    expect(skill!.content).toContain('tim_update');
-    expect(skill!.content).toMatch(/Always pass `root`/);
-    expect(skill!.content).not.toContain('tim_stats');
-    expect(skill!.content).not.toContain('tim_tag_rename');
-    expect(skill!.content).toContain('Distinct siblings sharing a head word');
-    expect(skill!.content).toContain('**Leave alone.**');
-    expect(lineCount(skill!.content)).toBeLessThanOrEqual(50);
-  });
-
-  it('skills name only the core MCP tools', () => {
-    const allowed = new Set([
-      'tim_load_project',
-      'tim_read',
-      'tim_search',
-      'tim_write',
-      'tim_update',
-      'tim_show',
-      'tim_preview_briefing',
-      'tim_resume_topic',
-      'tim_delete',
-      'tim_doctor',
-      'tim_move_entry',
-      'tim_verify',
-    ]);
-    for (const skill of listSkills()) {
-      const text = `${skill.description}\n${skill.content}`;
-      for (const name of text.match(/tim_[a-z0-9_]+/g) ?? []) {
-        expect(allowed.has(name), `${skill.name} names ${name}`).toBe(true);
+    it('uses nothing that only one host understands', () => {
+      for (const { file, text } of files(skill)) {
+        expect(text, file).not.toContain('${CLAUDE_');
+        expect(text, file).not.toContain('allowed-tools');
       }
-    }
-  });
+    });
 
-  it('listSkills returns all seventeen skills', () => {
-    expect(listSkills().map(s => s.name)).toEqual([
-      'tim-handoff',
-      'tim-explain',
-      'tim-using',
-      'tim-remember',
-      'tim-session-start',
-      'tim-hmem-import-audit',
-      'tim-release-beta',
-      'tim-project-curate',
-      'tim-sync-triage',
-      'tim-secret-audit',
-      'tim-mcp-smoke',
-      'tim-new-project',
-      'tim-resume',
-      'tim-resume-topic',
-      'tim-continue',
-      'tim-tag-inventory',
-      'tim-relate-projects',
-      'tim-cross-project',
-    ]);
+    it('links only to files inside its own folder', () => {
+      for (const { file, text } of files(skill)) {
+        for (const [, target] of text.matchAll(/\[[^\]\n]*\]\(([^)\s]+)\)/g)) {
+          if (/^([a-z][a-z0-9+.-]*:|#)/i.test(target)) continue;
+          const resolved = path.resolve(path.dirname(file), target.split('#')[0]);
+          expect(path.relative(dir, resolved).startsWith('..'), `${file} links outside its folder: ${target}`).toBe(false);
+          expect(fs.existsSync(resolved), `${file} links to a missing file: ${target}`).toBe(true);
+        }
+      }
+    });
+
+    it('names no retired skill', () => {
+      for (const { file, text } of files(skill)) {
+        expect(RETIRED_SKILLS.filter(name => text.includes(name)), file).toEqual([]);
+      }
+    });
+
+    it('names only tools the MCP server registers', () => {
+      for (const { file, text } of files(skill)) {
+        const unknown = (text.match(/tim_[a-z0-9_]+/g) ?? []).filter(name => !TOOL_NAMES.has(name));
+        expect(unknown, file).toEqual([]);
+      }
+    });
   });
 });

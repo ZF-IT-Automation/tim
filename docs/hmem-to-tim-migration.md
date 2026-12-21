@@ -141,14 +141,14 @@ tim import /path/to/source.hmem --dry-run --deduplicate
 The final dry run should mostly show already-imported or deduplicated content.
 Investigate any new warnings before declaring the migration done.
 
-Then run the `tim-hmem-import-audit` skill if it is available. It tells the
-agent how to verify imported project structure and repair misplaced nodes with
-TIM tools only, never direct SQL.
+Then let an agent check the imported project structure with the
+`tim-project-curate` skill. It repairs misplaced entries with TIM tools only,
+never direct SQL.
 
 If the import used `tim migrate-from-hmem`, read the printed `audit` block and
 run the listed MCP tool call before declaring the migration complete.
 
-If TIM MCP tools are available, prefer this structured sequence. Those names are registered, but a default client lists only the core set; `tim import` (with `--dry-run` and `--deduplicate`) and the `tim-hmem-import-audit` skill are the path agents see. `TIM_MCP_TOOLS=all` lists the tools below.
+If TIM MCP tools are available, prefer this structured sequence. Those names are registered, but a default client lists only the core set; `tim import` (with `--dry-run` and `--deduplicate`) and the `tim-project-curate` skill are the path agents see. `TIM_MCP_TOOLS=all` lists the tools below.
 
 ```text
 tim_import_manifest(source)

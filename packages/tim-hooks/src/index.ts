@@ -30,10 +30,15 @@ export {
   getBriefingRecentSessions,
   shouldAutoCheckpoint,
   checkpointCadenceReminder,
+  getFeedbackEveryN,
+  getFeedbackContextTokens,
+  getFeedbackAutoPost,
   DEFAULT_CHECKPOINT_EVERY_N,
   DEFAULT_BRIEFING_MAX_TOKENS,
   DEFAULT_DIRECTIVE_HOOK_MAX_TOKENS,
   DEFAULT_BRIEFING_RECENT_SESSIONS,
+  DEFAULT_FEEDBACK_EVERY_N,
+  DEFAULT_FEEDBACK_CONTEXT_TOKENS,
 } from './cadence.js';
 
 export { afterExchangeLogged, type CadenceResult } from './cadence-runner.js';
@@ -44,6 +49,7 @@ export {
   type PromptSubmitResult,
 } from './prompt-submit.js';
 export { runToolGuard, type ToolGuardParams } from './tool-guard.js';
+export { runFeedbackNudge, type FeedbackNudgeParams } from './feedback-nudge.js';
 export { entryDrift, describesCurrentState, projectRepoPath, interfacesDrift, clearEntryDriftCache, type EntryDrift } from './entry-drift.js';
 export { isRiskyCommand, scrubCommand } from './risky-command.js';
 

@@ -60,13 +60,13 @@ describe('canonical project (repo structural guard)', () => {
     expect(allHookText).not.toMatch(/\/home\/bbbee\/projects\/tim/);
   });
 
-  it('directives reference the shipped tim-session-start skill', () => {
+  it('directives ask for the project load and name no skill', () => {
     for (const directive of [
       buildLoadDirective('P0063', '/repo'),
       buildSessionDirective('P0063', '/repo'),
     ]) {
-      expect(directive).toContain('tim-session-start');
-      expect(directive).not.toContain('o9k-session-start');
+      expect(directive).toContain('ACTION: call tim_load_project(label="P0063")');
+      expect(directive).not.toMatch(/skill|hmem/i);
     }
   });
 

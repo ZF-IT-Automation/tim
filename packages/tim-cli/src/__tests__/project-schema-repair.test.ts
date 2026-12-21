@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { PROJECT_SCHEMA } from 'tim-core';
-import { TimStore, ensureProjectSchema } from 'tim-store';
+import { TimStore, ensureInboxProject, ensureProjectSchema } from 'tim-store';
 import {
   collectProjectSchemaReport,
   formatProjectSchemaFindingLine,
@@ -56,6 +56,15 @@ describe('project schema repair (tim doctor --repair-schema)', () => {
 
     const report = await collectProjectSchemaReport(store, 'P0303');
     expect(report.map(f => f.label)).toEqual(['P0303']);
+  });
+
+  it('leaves the Inbox out: it keeps its own layout', async () => {
+    await ensureInboxProject(store);
+    await seedLegacyProject(store, 'P0306');
+
+    const report = await collectProjectSchemaReport(store);
+    expect(report.map(f => f.label)).toEqual(['P0306']);
+    expect(await collectProjectSchemaReport(store, 'P0000')).toEqual([]);
   });
 
   it('adds missing sections and keeps custom ones on repair', async () => {

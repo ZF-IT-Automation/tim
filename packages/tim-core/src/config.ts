@@ -165,3 +165,11 @@ export function normalizeHookScripts(scripts: string | string[] | undefined): st
 export function hooksEnabled(config: TimConfigFile): boolean {
   return config.hooks?.enabled !== false;
 }
+
+export type SkillsDelivery = 'both' | 'mcp' | 'files';
+
+/** `skills.delivery`; a missing or unknown value is "both". */
+export function getSkillsDelivery(config: TimConfigFile): SkillsDelivery {
+  const value: unknown = config.skills?.delivery;
+  return value === 'mcp' || value === 'files' ? value : 'both';
+}

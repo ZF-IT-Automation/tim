@@ -1,4 +1,4 @@
-import { TimStore, ensureProjectSchema, planProjectSchema } from 'tim-store';
+import { INBOX_PROJECT_LABEL, TimStore, ensureProjectSchema, planProjectSchema } from 'tim-store';
 
 export interface ProjectSchemaFinding {
   label: string;
@@ -19,7 +19,7 @@ export interface ProjectSchemaRepairOutcome {
 }
 
 /**
- * Read-only survey of every project against the standard schema.
+ * Read-only survey of every project but the Inbox against the standard schema.
  * `projectFilter` limits it to one label/alias.
  */
 export async function collectProjectSchemaReport(
@@ -30,6 +30,7 @@ export async function collectProjectSchemaReport(
   const findings: ProjectSchemaFinding[] = [];
 
   for (const project of projects) {
+    if (project.label === INBOX_PROJECT_LABEL) continue; // the Inbox keeps its own layout
     if (projectFilter && project.label !== projectFilter) continue;
     try {
       const plan = await planProjectSchema(store, project.id);

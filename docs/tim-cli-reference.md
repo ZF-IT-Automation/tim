@@ -72,7 +72,7 @@ node packages/tim-cli/dist/cli.js statusline
 | 35 | `tim sync dev` | Start local dev sync server (port 3100) |
 | 36 | `tim user init` | Create the human profile scaffold |
 | 37 | `tim user profile` | Show the human profile tree summary |
-| 38 | `tim update-skills` | Copy bundled TIM skills to detected agent hosts |
+| 38 | `tim update-skills` | Copy bundled TIM skills to detected agent hosts and remove retired ones |
 | 39 | `tim root-entries` | List root entries |
 | 40 | `tim consolidate` | Run memory consolidation |
 | 41 | `tim secret` | Manage secret entry metadata |
@@ -601,7 +601,7 @@ when you already ran it.
 ### 23. `tim setup-agent --host claude|codex|cursor|hermes [--dry-run]`
 
 Install TIM for one agent host. The command prints a JSON report covering MCP
-config, copied skills, host hooks, and a doctor-style smoke status.
+config, copied and removed skills, host hooks, and a doctor-style smoke status.
 
 ```bash
 tim setup-agent --host codex --dry-run
@@ -614,7 +614,7 @@ tim setup-agent --host codex
 |------|-----|--------|-------|
 | `claude` | Writes Claude Code JSON MCP config | Copies bundled TIM skills to `~/.claude/skills` | SessionStart, UserPromptSubmit, Stop and SessionEnd in `~/.claude/settings.json` |
 | `codex` | Writes `[mcp_servers.tim]` to `~/.codex/config.toml` with backup | Copies bundled TIM skills to `$CODEX_HOME/skills` or `~/.codex/skills` | `notify` in `config.toml` (exchange logging) and a SessionStart hook in `hooks.json` (needs Codex hook trust) |
-| `cursor` | Writes Cursor JSON MCP config | Reports manual skill guidance | `sessionStart`, `stop` and `sessionEnd` in `~/.cursor/hooks.json` |
+| `cursor` | Writes Cursor JSON MCP config | Copies bundled TIM skills to `~/.cursor/skills` | `sessionStart`, `stop` and `sessionEnd` in `~/.cursor/hooks.json` |
 | `hermes` | Reports manual MCP guidance | Copies bundled TIM skills to `~/.hermes/skills` | Links and registers the `tim-hermes-session-cache.sh` pre_llm_call hook |
 
 Hook commands spell out the absolute node binary and `cli.js`, so they work
@@ -622,8 +622,14 @@ without `tim` or node on the PATH a host gives its hooks. Rerunning setup-agent
 after moving the checkout or upgrading node rewrites older TIM hook entries in
 place; other tools' hooks and matchers are left untouched.
 
+The skills step follows the rules of `tim update-skills` (section 32) for that one
+host: TIM's copies of retired skills are removed, and with `"skills": { "delivery": "mcp" }`
+the `claude` host gets no skill files and TIM's existing copies there are removed. The
+report lists the result under `skills.copied`, `skills.removed` and `skills.skipped`.
+
 Use `--dry-run` first when configuring a real user environment. It does not
-open or create the TIM DB.
+open or create the TIM DB. Its `skills.action` is `would-copy` or, where the real run
+copies nothing, `would-remove-copies`.
 
 ---
 
@@ -707,9 +713,57 @@ Read and print the human-profile tree summary from the selected TIM database.
 
 ### 32. `tim update-skills`
 
-Copy bundled TIM skills to detected agent-host skill directories. This mutates host
-configuration directories; use `tim setup-agent --host <host> --dry-run` when you need
-a non-mutating installation preview.
+Copy the bundled TIM skills to the skill directory of every detected agent host and
+remove TIM's copies of skills it no longer ships. This mutates host configuration
+directories; use `tim setup-agent --host <host> --dry-run` when you need a non-mutating
+installation preview. tim-cli's `postinstall` runs the same step.
+
+A skill is a folder: `SKILL.md` plus optional supporting files. The source is the
+`skills/` folder of the installed `tim-skills` package. A host counts as detected when
+its configuration directory exists:
+
+| Host | Skill directory |
+|------|-----------------|
+| Claude Code | `~/.claude/skills` |
+| Codex | `$CODEX_HOME/skills` or `~/.codex/skills` |
+| Hermes | `~/.hermes/skills` |
+| Cursor | `~/.cursor/skills` |
+| OpenCode | `~/.config/opencode/skills` |
+| Gemini CLI | `~/.gemini/skills` |
+
+**Pruning.** On every run, in each of these directories, a folder named like a retired
+skill is deleted when it is TIM's copy: a real directory whose `SKILL.md` frontmatter
+`name` equals the folder name. A symlink whose target exists, a folder without such a
+`SKILL.md` and every skill TIM never shipped stay untouched; a symlink whose target is gone
+is removed, or replaced by a real folder where the host gets that skill as a file. Retired names: `tim-session-start`,
+`tim-hmem-import-audit`, `tim-mcp-smoke`, `tim-release-beta`, `tim-resume`,
+`tim-resume-topic`, `tim-remember`, `tim-tag-inventory`, `tim-explain`, `tim-sync-triage`.
+
+**`skills.delivery`** in `~/.tim/config.json` (`"skills": { "delivery": "mcp" }`). The
+TIM MCP server also serves the skills, through the MCP Skills extension
+(`io.modelcontextprotocol/skills`); this key sets both sides:
+
+| Value | Skill files | TIM MCP server |
+|-------|-------------|----------------|
+| `"both"` (default) | Copied to every detected host. | Serves the skills. |
+| `"mcp"` | Not copied to Claude Code and OpenCode, which load skills from an MCP server; TIM's copies of the current skills there are deleted under the same rule as retired ones. Copied to every other detected host. | Serves the skills. |
+| `"files"` | Copied to every detected host. | Does not advertise skills. |
+
+Any other value counts as `"both"`. `tim update-skills` applies the value to the files;
+the MCP server reads it, and the skill files, when it starts.
+
+- **Names.** A file copy is listed as `tim-using`. Claude Code lists a skill from the MCP
+  server registered as `tim` as `tim:tim-using`, typed `/tim:tim-using`. With `"both"`,
+  Claude Code and OpenCode can list each skill under both names.
+- **Limits of MCP delivery**, the reason `"both"` is the default: Claude Code needs
+  v2.1.331 or newer and a 2026-07-28 connection; it does not load MCP skills in
+  `claude -p`, in surfaces built on the Agent SDK, or with a custom `ANTHROPIC_BASE_URL`;
+  and it asks once per skill version before the model may load one on its own.
+- **Codex, Cursor, Hermes and Gemini CLI** load no skills from an MCP server and get
+  files in every mode.
+
+Output: `✓ <skill> → <path>` per copy, `✗ <skill> removed: <path>` per deleted folder,
+`⊘ <reason>` for a host that got no files.
 
 ### 33. `tim root-entries [--type <type>] [--tag '#tag'] [--format json|text]`
 
@@ -723,8 +777,9 @@ against one project's entries.
 
 ### 35. `tim secret <set|status|...> <id>`
 
-Manage the `metadata.secret` marker on an entry subtree — set/unset the secret
-boundary and check whether an entry inherits secrecy from an ancestor.
+Manage the `metadata.secret` marker on an entry subtree — set the secret boundary
+(one-directional: there is no unset), list marked entries, and check whether an entry
+inherits secrecy from an ancestor.
 
 ### 36. `tim viewer [--port <number>] [--host 127.0.0.1] [--db <path>] [--show-secrets]`
 
@@ -738,7 +793,8 @@ is shown as data instead. Secret subtrees are structure-only unless
 
 Structure edits — move a node, soft-delete a node or a subtree — are available
 from the node pane and go out as `POST /api/mutate`, forwarded to the MCP
-server on `TIM_MCP_PORT`, which owns the writable store. Three guards apply:
+HTTP daemon (`server.js --http`) at `http://127.0.0.1:<TIM_MCP_PORT>/mcp`
+(default port 3847), which owns the writable store. Three guards apply:
 only `tim_move_entry`, `tim_delete` and `tim_update_many` may be called (none
 of them can change what an entry says), the request must be same-origin, and
 the MCP server must be working on the very database the viewer is showing —
