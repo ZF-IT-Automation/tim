@@ -1,11 +1,10 @@
-// TIM MCP — HTTP/SSE per-client session identity tests
+// TIM MCP — HTTP per-client session identity tests
 //
-// Spawns server.js --http via createHttpServer in-process and tests that
-// two HTTP clients each get isolated session identity (no marker files
-// leaked into daemon cwd, no daemon-global session-cache bleed).
+// Runs createHttpServer in-process and tests that two HTTP clients each get
+// isolated session identity (no marker files leaked into daemon cwd, no
+// daemon-global session-cache bleed).
 import { describe, it, expect, beforeAll, afterEach, afterAll } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -87,7 +86,7 @@ describe('HTTP session identity', () => {
 
   it('two HTTP clients can call tools independently without session-bleed', async () => {
     handle = await createHttpServer({ host: '127.0.0.1', port: 0 });
-    const baseUrl = `http://127.0.0.1:${handle.port}`;
+    const url = new URL(`http://127.0.0.1:${handle.port}/mcp`);
     const identity = uniqueIdentity();
     const projectNumber = 1000 + ((Date.now() + identityCounter) % 8000);
     const labelA = `P${projectNumber}`;
@@ -97,13 +96,11 @@ describe('HTTP session identity', () => {
 
     // Client A
     const clientA = makeClient();
-    const transportA = new SSEClientTransport(new URL(`${baseUrl}/sse`));
-    await clientA.connect(transportA);
+    await clientA.connect(new StreamableHTTPClientTransport(url));
 
     // Client B
     const clientB = makeClient();
-    const transportB = new SSEClientTransport(new URL(`${baseUrl}/sse`));
-    await clientB.connect(transportB);
+    await clientB.connect(new StreamableHTTPClientTransport(url));
 
     // Create a project via client A
     const createA = await clientA.callTool({
@@ -168,35 +165,5 @@ describe('HTTP session identity', () => {
 
     await closeClient(clientA);
     await closeClient(clientB);
-  });
-
-  it('activeConnections reflects concurrent clients', async () => {
-    handle = await createHttpServer({ host: '127.0.0.1', port: 0 });
-    const baseUrl = `http://127.0.0.1:${handle.port}`;
-
-    expect(handle.activeConnections()).toBe(0);
-
-    const clientA = makeClient();
-    const transportA = new SSEClientTransport(new URL(`${baseUrl}/sse`));
-    await clientA.connect(transportA);
-
-    // Give the connection a moment to register
-    await new Promise(r => setTimeout(r, 100));
-    expect(handle.activeConnections()).toBe(1);
-
-    const clientB = makeClient();
-    const transportB = new SSEClientTransport(new URL(`${baseUrl}/sse`));
-    await clientB.connect(transportB);
-
-    await new Promise(r => setTimeout(r, 100));
-    expect(handle.activeConnections()).toBe(2);
-
-    await closeClient(clientA);
-    await new Promise(r => setTimeout(r, 100));
-    expect(handle.activeConnections()).toBe(1);
-
-    await closeClient(clientB);
-    await new Promise(r => setTimeout(r, 100));
-    expect(handle.activeConnections()).toBe(0);
   });
 });

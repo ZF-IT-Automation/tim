@@ -16,6 +16,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { parseArgs, valueOptionsFor } from './args.js';
+import { getDbPath } from './db-path.js';
 
 /**
  * Beside the DB, not in /tmp: Ubuntu clears /tmp at boot (tmpfiles.d `D /tmp`),
@@ -181,11 +182,9 @@ function ts(): string {
   );
 }
 
+/** The database TIM opens: TIM_DB_PATH, then `dbPath` in ~/.tim/config.json, then ~/.tim/tim.db. */
 export function resolveDbPath(): string {
-  return (
-    process.env.TIM_DB_PATH ||
-    path.join(os.homedir(), '.tim', 'tim.db')
-  );
+  return getDbPath();
 }
 
 function ensureDir(p: string) {

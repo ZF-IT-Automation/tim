@@ -40,6 +40,7 @@ import {
   readMarker,
   writeMarker,
   runPromptSubmit,
+  runFeedbackNudge,
   runClaudeStop,
   runCodexNotify,
   parseCodexNotifyArgs,
@@ -297,7 +298,7 @@ Commands:
   sync dev                 Start local dev sync server (port 3100)
   user init                Create the human profile scaffold
   user profile             Show the human profile tree summary
-  update-skills            Copy TIM skills to detected hosts
+  update-skills            Copy TIM skills to detected hosts, remove retired ones
   root-entries             List root entries
   consolidate              Run memory consolidation
   secret                   Manage secret entry metadata
@@ -476,7 +477,7 @@ async function cmdDoctor(args: string[] = []) {
     if (incomplete.length > 0 && !doRepairSchema) {
       console.log(
         `  Fix: tim doctor --repair-schema${projectFilter ? ` --project ${projectFilter}` : ''} ` +
-          '(adds missing sections only; custom sections are kept)',
+          '(adds missing sections and retitles mistitled ones; custom sections are kept)',
       );
     }
   }
@@ -578,7 +579,7 @@ async function buildStartDirectiveForCwd(cwd: string, walkUp?: boolean): Promise
     //
     // No past work: this is an automatic path. The previous session was chosen by
     // recency alone, so it was noise whenever the new session was about something
-    // else. `/tim-continue` renders it on demand, `/tim-resume-topic` by topic.
+    // else. The tim-continue skill renders it on demand, `tim_resume_topic` by topic.
     const briefing = await collectDirectiveBriefing(
       store,
       projectLabel,
@@ -850,7 +851,16 @@ async function cmdHook(args: string[]) {
         // No project, no recall: an unscoped search pulls in every other project's memory.
         if (projectLabel) {
           const result = await runPromptSubmit(store, { prompt, projectLabel });
-          context = result?.context ?? null;
+          // Outside the recall timeout race, so a slow recall cannot swallow it, and after
+          // recall: the nudge is remembered as shown right before it is written, so a hook
+          // killed during recall leaves it open for the next prompt.
+          // A subagent's prompt (agent_id) gets none.
+          const nudge = payload?.agent_id ? null : await runFeedbackNudge(store, config, {
+            prompt,
+            sessionId,
+            transcriptPath: typeof payload?.transcript_path === 'string' ? payload.transcript_path.trim() : '',
+          });
+          context = [result?.context, nudge].filter(Boolean).join('\n') || null;
         }
       } finally {
         store.close();

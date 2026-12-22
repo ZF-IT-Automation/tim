@@ -1,7 +1,7 @@
 {
   "name": "tim-mcp",
   "version": "0.1.0-beta.1",
-  "description": "TIM MCP server: stdio transport, tool registration for AI agents",
+  "description": "TIM MCP server for AI agents: stdio, or one HTTP endpoint (/mcp) with --http",
   "main": "dist/index.js",
   "bin": {
     "tim-mcp": "dist/server.js"
@@ -16,17 +16,17 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
-    "express": "^5.1.0",
+    "@modelcontextprotocol/node": "^2.1.3",
+    "@modelcontextprotocol/server": "^2.6.0",
     "tim-core": "0.1.0-beta.1",
     "tim-hooks": "0.1.0-beta.1",
     "tim-migrate": "0.1.0-beta.1",
+    "tim-skills": "0.1.0-beta.1",
     "tim-store": "0.1.0-beta.1",
     "tim-sync-client": "0.1.0-beta.1",
-    "zod": "^3.24.0",
-    "zod-to-json-schema": "^3.25.2"
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/express": "^5.0.0"
+    "@modelcontextprotocol/client": "^2.6.0"
   }
 }

@@ -372,7 +372,7 @@ describe('marker', () => {
     expect(d).toContain("context only — your next step is this project's handoff above");
     expect(d).toContain('P0076 — Game Harness');
     expect(d).toContain('- 2026-09-28 · shipped the adapter');
-    expect(d).toContain('- +2 more — /tim-resume-topic <topic>');
+    expect(d).toContain('- +2 more — tim_resume_topic({topic:"<topic>"})');
     expect(d).toContain('- not yet summarized: 2026-09-27');
     expect(buildLoadDirective('P0063', '/repo', undefined, { neighbourActivity: [] }))
       .not.toContain('Meanwhile');

@@ -10,8 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { TOOL_DEFS, toolInputSchema, type ToolInputSchema } from 'tim-mcp';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
 /**
  * Tools the viewer may call. Deliberately its own list rather than the server's
@@ -199,19 +198,19 @@ export class ToolNotAllowedError extends Error {
   }
 }
 
-/** Default endpoint of `tim mcp --http`, matching TIM_MCP_PORT's default. */
+/** Endpoint of the TIM MCP server started with `--http`, matching TIM_MCP_PORT's default. */
 export function defaultMcpUrl(): string {
   const port = process.env.TIM_MCP_PORT ?? '3847';
-  return `http://127.0.0.1:${port}/sse`;
+  return `http://127.0.0.1:${port}/mcp`;
 }
 
 /**
  * Call one read-only tool and return its text output verbatim.
  *
- * ponytail: one SSE connection per call. The server builds a fresh MCP server
- * per connection (server.ts:3415), so a hand-driven panel pays ~one init per
- * click — fine at click rate, and it means there is no stale-connection state
- * to reason about. Hold a lazy client if the panel ever fires in bulk.
+ * ponytail: one client per call. The endpoint is stateless, so a hand-driven
+ * panel pays one initialize round trip per click — fine at click rate, and it
+ * means there is no stale-connection state to reason about. Hold a lazy client
+ * if the panel ever fires in bulk.
  */
 export async function callInspectorTool(
   name: string,
@@ -246,7 +245,7 @@ async function callTool(
   const client = new Client({ name: 'tim-viewer', version: '1' }, { capabilities: {} });
 
   try {
-    await client.connect(new SSEClientTransport(new URL(url)));
+    await client.connect(new StreamableHTTPClientTransport(new URL(url)));
   } catch (err) {
     throw new Error(
       `Cannot reach the TIM MCP server at ${url} (${(err as Error).message}). ` +

@@ -1,6 +1,6 @@
 // Copied next to the checkout's node_modules and run there: a stdio MCP round trip.
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import * as path from 'node:path';
 const here = decodeURIComponent(path.dirname(new URL(import.meta.url).pathname));
 const t = new StdioClientTransport({ command: process.execPath, args: [path.join(here, 'packages/tim-mcp/dist/server.js')], env: { ...process.env }, cwd: `${process.env.HOME}/demo` });

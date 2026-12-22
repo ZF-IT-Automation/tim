@@ -21,6 +21,8 @@ SQLite is the local system of record. MCP exposes agent-facing tools. The CLI pr
 | Trust signals | Verification timestamps, staleness, best-effort Git provenance and typed declared entry/session/Git/document evidence. | [Evidence authority](memory-evidence.md) is a caller declaration, not authentication or fact verification. Source availability is not proof of truth. |
 | Temporal decisions | Explicit validity intervals, same-project supersession, current/historical search and visible contradiction references. | [Temporal memory](temporal-memory.md) filters recorded intervals; it does not reconstruct every past body revision or resolve contradictory claims automatically. |
 | Negative memory | Guard lookup for recorded failures/learnings, suppression and reversible irrelevant flags. | A clear guard result means no matching recorded warning, not permission to proceed. |
+| Agent feedback | In Claude Code, a prompt line asks the agent to report a TIM tool, skill, hook or briefing that failed or misled it: every 30 logged exchanges and once per session at 120,000 context tokens (`feedback.everyN`, `feedback.contextTokens`). Drafts go to `P0000/Feedback`; the first write there creates the section, and a deleted or renamed one comes back on the next such write. | The line only asks. Nothing is posted to the public issue tracker without the user's yes unless `feedback.autoPost` is set. Other hosts get no nudge. |
+| Skills | Eleven task guides: `tim-using`, `tim-continue`, `tim-handoff`, `tim-new-project`, `tim-project-curate`, `tim-relate-projects`, `tim-cross-project`, `tim-secret-audit`, `tim-learning`, `tim-feedback`, `tim-troubleshoot`. `tim update-skills` copies them into host skill directories and removes TIM's copies of retired ones, and the MCP server serves them through the Skills extension; see [Skill delivery](#skill-delivery). | A skill is guidance; the host decides when it loads, and the agent whether it follows. |
 | Curation | Duplicate discovery, structural inspection, import audit, moves, tags and bulk operations. | Preview and back up before material restructuring. |
 | Operations | Doctor, observed summary coverage, unknown/pending states, local sync telemetry, error statistics, viewer, snapshots and restore. | [Memory health](memory-health.md) does not contact sync servers. Database-opening migrations are a separate boundary. Verify recovery on an isolated copy; temporary snapshot storage is not durable backup. |
 | Portability | hmem import/export and optional encrypted device sync. | Export policy and encryption are separate concerns; inspect secret-marked subtrees before sharing. |
@@ -41,7 +43,7 @@ Secret-boundary enforcement and replicated delete ordering include reviewed corr
 
 Use MCP tools for project binding, reads/search, writes/updates, sessions, relationships and curation. Use the CLI for installation, host setup, operational diagnostics and recovery. Tool schemas and command help are the authoritative parameter reference; this page deliberately avoids a hard-coded tool count.
 
-MCP clients list eleven core tools by default. `TIM_MCP_TOOLS=all`, or `"mcp": { "tools": "all" }` in `~/.tim/config.json`, lists every registered tool. A call to a tool that is not listed still runs.
+MCP clients list twelve core tools by default. `TIM_MCP_TOOLS=all`, or `"mcp": { "tools": "all" }` in `~/.tim/config.json`, lists every registered tool. A call to a tool that is not listed still runs.
 
 Common entry points:
 
@@ -52,6 +54,25 @@ Common entry points:
 - `tim_guard`, `tim_verify`, `tim_health`: surface known risks and maintain memory quality.
 
 Connect through supported host setup for Claude Code, Codex, Cursor or Hermes, or configure an MCP client manually. An MCP connection alone does not install capture hooks.
+
+The server's `instructions` tell the agent what TIM is, the working loop (bind a project, search and read before asking the human, record decisions, tasks and learnings as you go) and the names of the skills.
+
+### Skill delivery
+
+The eleven skills reach an agent as files in the host's skill directory and from the MCP server through the MCP Skills extension (`io.modelcontextprotocol/skills`): `skills/list` with a digest per file, every file readable as `skill://<name>/<file>` through `resources/read`, for 2026-07-28 and `initialize`-based clients alike. `skills.delivery` in `~/.tim/config.json` picks:
+
+| Value | MCP server | Skill files |
+|---|---|---|
+| `"both"` (default) | Serves the skills. | On every host. |
+| `"mcp"` | Serves the skills. | None on Claude Code and OpenCode, and TIM's copies there are deleted; on every other host. |
+| `"files"` | Advertises neither the extension nor resources. | On every host. |
+
+Any other value counts as `"both"`. The server reads the value and the skill files at start; a skill file that changes on disk later is refused until the server restarts.
+
+- Claude Code lists an MCP skill as `tim:<name>` (typed `/tim:<name>`; `tim` is the name the server is registered under) and a file copy as `<name>`. With `"both"`, Claude Code and OpenCode can list each skill under both names.
+- `"both"` is the default because of what MCP delivery does not reach: Claude Code needs v2.1.331 or newer and a 2026-07-28 connection, does not load MCP skills in `claude -p`, in surfaces built on the Agent SDK or with a custom `ANTHROPIC_BASE_URL`, and asks once per skill version before the model may load one on its own.
+- Codex, Cursor, Hermes and Gemini CLI get files only. A host without skill support can still read `skill://<name>/SKILL.md`; the `instructions` say so unless the mode is `"files"`.
+- A missing or unreadable skills folder costs one line on stderr; the server starts and answers tools without skills.
 
 ## Architecture
 
@@ -66,7 +87,7 @@ Connect through supported host setup for Claude Code, Codex, Cursor or Hermes, o
 | `tim-sync-client` | Client-side sync, encryption and retry handling. |
 | `tim-sync-server` | Optional sync service. |
 | `tim-migrate` | Import/export and migration workflows. |
-| `tim-skills` | Packaged host guidance. |
+| `tim-skills` | The eleven skill folders (`SKILL.md` plus supporting files) and their path; `tim update-skills` copies them to agent hosts and `tim-mcp` serves them. |
 | `tim-quality-benchmark` | Development-only bilingual fixture evaluation using the store and MCP presentation paths. |
 
 ## Verification and current improvement program

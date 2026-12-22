@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -56,6 +56,24 @@ function countDbEntries(dbPath: string): number {
   db.close();
   return row.cnt || 0;
 }
+
+describe('resolveDbPath', () => {
+  it('names the database TIM opens: TIM_DB_PATH, then dbPath in config.json', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tim-dbpath-'));
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('TIM_DB_PATH', undefined);
+    try {
+      fs.mkdirSync(path.join(home, '.tim'));
+      fs.writeFileSync(path.join(home, '.tim', 'config.json'), JSON.stringify({ dbPath: '/data/alt/tim.db' }));
+      expect(resolveDbPath()).toBe('/data/alt/tim.db');
+      vi.stubEnv('TIM_DB_PATH', '/env/tim.db');
+      expect(resolveDbPath()).toBe('/env/tim.db');
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('snapshot (integration)', () => {
   let testDir: string;

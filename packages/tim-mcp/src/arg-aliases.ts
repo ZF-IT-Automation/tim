@@ -38,7 +38,7 @@ export function applyArgAliases(tool: string, args: unknown): unknown {
 }
 
 /**
- * Turn a Zod "Required" failure into a message that names the parameter the tool
+ * Turn a Zod missing-parameter failure into a message that names the parameter the tool
  * wants and the ones the caller actually sent, instead of dumping the raw issue
  * array. Returns null for anything else, so the caller falls back to error.message.
  */
@@ -50,8 +50,13 @@ export function explainMissingParams(
 ): string | null {
   if (!(error instanceof ZodError)) return null;
 
+  // Zod reports a missing parameter as a failed type check on its path (a failed
+  // value check for an enum) and does not say what it found there, so "missing"
+  // is read off the arguments: nothing at that path.
+  const sent = (path: PropertyKey[]) => path.reduce<any>((v, k) => v?.[k], args);
   const missing = error.issues
-    .filter(i => i.code === 'invalid_type' && i.received === 'undefined' && i.path.length > 0)
+    .filter(i => (i.code === 'invalid_type' || i.code === 'invalid_value')
+      && i.path.length > 0 && sent(i.path) === undefined)
     .map(i => String(i.path[0]));
   if (missing.length === 0) return null;
 

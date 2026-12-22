@@ -362,8 +362,8 @@ export async function previewSessionStart(
   }
 
   // The deliberate path: only `tim_preview_briefing` reaches here, and asking for
-  // the previous session is the whole point of calling it. `/tim-continue` is the
-  // skill that does.
+  // the previous session is the whole point of calling it. The tim-continue skill
+  // does.
   const directiveBriefing = await collectDirectiveBriefing(
     store,
     projectLabel,

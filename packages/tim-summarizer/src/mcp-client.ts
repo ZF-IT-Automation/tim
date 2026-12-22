@@ -1,5 +1,5 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport, type StdioServerParameters } from '@modelcontextprotocol/client/stdio';
 import { loadConfig } from 'tim-core';
 import * as os from 'os';
 import * as path from 'path';
@@ -32,22 +32,21 @@ function dbPathFromEnv(): string {
   return config.dbPath || path.join(os.homedir(), '.tim', 'tim.db');
 }
 
-export function createTimMcpTransport(): StdioClientTransport {
+export function timMcpServerParams(): StdioServerParameters {
   const serverPath = process.env.TIM_MCP_PATH
     || path.resolve(__dirname, '..', '..', 'tim-mcp', 'dist', 'server.js');
-  return new StdioClientTransport({
+  return {
     // The running node, not PATH's: under tim-mcp.service (nvm node, no PATH)
     // a bare 'node' failed with spawn ENOENT and the batch was lost.
     command: process.execPath,
     args: [serverPath],
     env: { ...process.env, TIM_DB_PATH: dbPathFromEnv() },
-  });
+  };
 }
 
 export async function connectTimMcp(): Promise<Client> {
-  const transport = createTimMcpTransport();
   const client = new Client({ name: 'tim-summarizer', version: '0.1.0-alpha' }, { capabilities: {} });
-  await client.connect(transport);
+  await client.connect(new StdioClientTransport(timMcpServerParams()));
   return client;
 }
 

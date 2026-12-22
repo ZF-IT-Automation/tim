@@ -290,6 +290,12 @@ async function interfacesPassage(
 const COMMAND_OUTPUT_ONLY =
   /^(?:\s*<(local-command-std(?:out|err)|bash-(?:input|stdout|stderr))>[\s\S]*?<\/\1>)+\s*$/i;
 
+/** A prompt the user wrote: not empty, not harness plumbing, not command output. */
+export function isUserPrompt(prompt: string): boolean {
+  const query = prompt.trim();
+  return query !== '' && !isHarnessOnlyPrompt(query) && !COMMAND_OUTPUT_ONLY.test(query);
+}
+
 export function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(null), timeoutMs);
@@ -302,7 +308,7 @@ async function computePromptContext(
   params: PromptSubmitParams,
 ): Promise<PromptSubmitResult | null> {
   const query = params.prompt.trim();
-  if (!query || isHarnessOnlyPrompt(query) || COMMAND_OUTPUT_ONLY.test(query)) return null;
+  if (!isUserPrompt(query)) return null;
 
   const lines: string[] = [];
 

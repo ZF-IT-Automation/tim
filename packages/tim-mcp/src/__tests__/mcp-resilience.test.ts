@@ -17,6 +17,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { childServerCwd, childServerDbPath, isolateChildServerCwd } from './helpers/child-server-workspace.js';
+import { McpClient } from './test-helpers/mcp-client.js';
 isolateChildServerCwd();
 
 const SERVER_PATH = path.resolve(
@@ -203,6 +204,19 @@ describe('MCP server resilience (BUG 4)', () => {
       if (!proc.killed) proc.kill('SIGKILL');
     }
   }, 10000);
+
+  it('answers a request line above 10 MiB and keeps serving', async () => {
+    const client = new McpClient({ dbPath: childServerDbPath(), cwd: childServerCwd() });
+    try {
+      // The padding only makes the line large; tim_doctor ignores it.
+      const large = await client.callTool('tim_doctor', { pad: 'x'.repeat(11 * 1024 * 1024) });
+      expect(large.result).toBeDefined();
+      const next = await client.callTool('tim_doctor');
+      expect(next.result!.content[0].text).toContain('TIM Doctor');
+    } finally {
+      client.kill();
+    }
+  }, 20000);
 
   it('exits when stdin closes (parent gone) without writing error_log', async () => {
     const proc = spawnServer();

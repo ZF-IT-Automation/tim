@@ -578,7 +578,7 @@ function briefingBlock(briefing?: DirectiveBriefing): string[] {
     for (const n of activity) {
       out.push('', `${n.label} — ${n.displayName}`);
       for (const s of n.sessions) out.push(`- ${s.date} · ${s.summary}`);
-      if (n.more > 0) out.push(`- +${n.more} more — /tim-resume-topic <topic>`);
+      if (n.more > 0) out.push(`- +${n.more} more — tim_resume_topic({topic:"<topic>"})`);
       if (n.unsummarized.length > 0) {
         out.push(`- not yet summarized: ${n.unsummarized.join(', ')}`);
       }
@@ -591,8 +591,7 @@ function briefingBlock(briefing?: DirectiveBriefing): string[] {
 
 function actionLine(projectLabel: string, tail: string): string {
   return `ACTION: call tim_load_project(label="${projectLabel}") once to bind this session and ` +
-    `get the full project brief — the open-work lines above need not be re-queried. ` +
-    `Then run the tim-session-start skill. ${tail}`;
+    `get the full project brief — the open-work lines above need not be re-queried. ${tail}`;
 }
 
 /**
@@ -615,8 +614,7 @@ export function buildLoadDirective(
     ``,
     actionLine(
       projectLabel,
-      `STEP 1 (project binding) is already decided by this marker — do NOT ask which ` +
-        `project, and do NOT run any hmem/active-project cwd→project resolution. ` +
+      `The project is already decided by this marker — do NOT ask which project. ` +
         `The TIM marker is authoritative for this turn.`,
     ),
   ].join('\n');
@@ -638,9 +636,8 @@ export function buildSessionDirective(
     ``,
     actionLine(
       projectLabel,
-      `STEP 1 is already decided by this TIM session — do NOT ask which project, and do NOT ` +
-        `run any hmem/active-project cwd→project resolution. The TIM binding is authoritative ` +
-        `for this turn.`,
+      `The project is already decided by this TIM session — do NOT ask which project. ` +
+        `The TIM binding is authoritative for this turn.`,
     ),
   ].join('\n');
 }

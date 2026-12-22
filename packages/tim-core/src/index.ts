@@ -385,10 +385,32 @@ export interface TimConfig {
   checkpoint?: {
     everyN?: number;
   };
+  /**
+   * Feedback nudge: a line added to a Claude Code prompt that asks the agent to report TIM
+   * problems through the tim-feedback skill. Defaults live in tim-hooks' getters.
+   */
+  feedback?: {
+    /** Nudge every N logged exchanges (default 30); 0 or less turns this trigger off. */
+    everyN?: number;
+    /** Nudge once per session at this many context tokens (default 120000); 0 or less turns this trigger off. */
+    contextTokens?: number;
+    /** Tell the agent to post the report without asking the user (default false). */
+    autoPost?: boolean;
+  };
   briefing?: {
     maxTokens?: number;
     /** How many recent sessions the project brief lists (default 5). */
     recentSessions?: number;
+  };
+  skills?: {
+    /**
+     * How TIM's skills reach agents. "both" (default): the MCP server serves them and
+     * `tim update-skills` copies them into every host skill dir. "mcp": the server serves
+     * them and hosts that load skills over MCP (Claude Code, OpenCode) get no file copies.
+     * "files": file copies on every host, the server does not advertise skills.
+     * Read through getSkillsDelivery.
+     */
+    delivery?: 'both' | 'mcp' | 'files';
   };
 }
 
@@ -406,6 +428,8 @@ export {
   getTimDir,
   normalizeHookScripts,
   hooksEnabled,
+  getSkillsDelivery,
+  type SkillsDelivery,
   type HooksConfig,
   type RememberConfig,
   type TimConfigFile,

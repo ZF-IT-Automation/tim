@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { McpClient } from './test-helpers/mcp-client.js';
+import { TOOL_DEFS } from '../server.js';
 
 function v3MarkerCwd(project = 'P8201'): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tim-mcp-cwd-'));
@@ -67,6 +68,23 @@ describe('marker session resolution via store', () => {
     expect(marker.version).toBe(3);
     expect(marker.project).toBe('P8201');
     expect(marker).not.toHaveProperty('session');
+  });
+
+  it('tim_load_project is not hinted idempotent: a repeat binds the next older session of the cwd', async () => {
+    await client.callTool('tim_create_project', { label: 'P8201', content: 'Marker', memoryOnly: true });
+    await client.callTool('tim_create_project', { label: 'P8202', content: 'Other', memoryOnly: true });
+    for (const sessionId of ['older-session', 'newest-session']) {
+      await client.callTool('tim_session_start', { sessionId, projectId: 'P8201', cwd });
+      await new Promise(resolve => setTimeout(resolve, 20)); // distinct start times
+    }
+
+    for (const sessionId of ['newest-session', 'older-session']) {
+      await client.callTool('tim_load_project', { label: 'P8202' });
+      const session = await client.callTool('tim_read', { id: sessionId, includeChildren: false });
+      expect(session.result!.content[0].text).toContain('"project_ref": "P8202"');
+    }
+    // A host repeats idempotentHint tools after a reconnect.
+    expect(TOOL_DEFS.find(def => def.name === 'tim_load_project')!.annotations?.idempotentHint).toBeFalsy();
   });
 
   it('tim_session_resume does not write session into marker', async () => {

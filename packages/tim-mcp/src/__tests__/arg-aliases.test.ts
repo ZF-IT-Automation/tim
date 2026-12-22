@@ -69,8 +69,9 @@ describe('explainMissingParams', () => {
   });
 
   it('returns null for failures that are not a missing parameter', () => {
-    const err = schema.safeParse({ label: 'P1', depth: 'deep' });
-    expect(explainMissingParams('tim_load_project', (err as any).error, {}, ['label'])).toBeNull();
+    const args = { label: 'P1', depth: 'deep' };
+    const err = schema.safeParse(args);
+    expect(explainMissingParams('tim_load_project', (err as any).error, args, ['label'])).toBeNull();
     expect(explainMissingParams('tim_read', new Error('boom'), {}, ['id'])).toBeNull();
   });
 });

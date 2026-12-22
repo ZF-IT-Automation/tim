@@ -576,7 +576,7 @@ async function openWork(
  * call parameter with one hard-coded value per caller, not a setting: the two
  * automatic callers in tim-cli pass `false`, so a fresh session starts with
  * structure and open work only, and `previewSessionStart` passes `true`, which
- * is what `/tim-continue` renders on demand. Past work is retrieved by topic
+ * is what the tim-continue skill renders on demand. Past work is retrieved by topic
  * now (`tim_resume_topic`), not injected by recency into every session that
  * happens to start in this directory.
  */

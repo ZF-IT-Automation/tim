@@ -16,7 +16,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@modelcontextprotocol/client": "^2.6.0",
     "tim-core": "0.1.0-beta.1",
     "tim-mcp": "0.1.0-beta.1",
     "tim-store": "0.1.0-beta.1"

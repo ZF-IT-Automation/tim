@@ -596,6 +596,46 @@ describe('tim_write where shorthand', () => {
     expect(parsed.children.some((c: { id: string }) => c.id === written.id)).toBe(true);
   });
 
+  const writeFeedback = (content = 'tim_search: no hit for a title that exists') => client.callTool('tim_write', {
+    content,
+    where: 'P0000/Feedback',
+    tags: ['#agent-feedback', '#test'],
+  });
+
+  it('where P0000/Feedback works on a fresh install: the first write creates Inbox and section', async () => {
+    const writeResp = await writeFeedback();
+    expect(writeResp.error).toBeUndefined();
+    expect(writeResp.result?.isError).toBeFalsy();
+    expect(JSON.parse(writeResp.result!.content[0].text).parentId).toBe('P0000-feedback');
+
+    // The second write finds what the first one made.
+    const again = await writeFeedback('tim_read: a body came back cut off');
+    expect(again.result?.isError).toBeFalsy();
+    expect(JSON.parse(again.result!.content[0].text).parentId).toBe('P0000-feedback');
+  });
+
+  it('where P0000/Feedback adds the section to an Inbox that has none', async () => {
+    client.kill();
+    const store = new TimStore(dbPath);
+    try {
+      await store.write('Inbox', {
+        id: 'P0000',
+        metadata: { kind: 'project', label: 'P0000', is_system: true, render_depth: 1 },
+        tags: ['#project', '#inbox', '#system'],
+      });
+      expect((await store.resolveSectionByTitle('P0000', 'Feedback')).status).toBe('not_found');
+    } finally {
+      store.close();
+    }
+    client = new McpClient(dbPath);
+    await client.init();
+
+    const writeResp = await writeFeedback();
+    expect(writeResp.error).toBeUndefined();
+    expect(writeResp.result?.isError).toBeFalsy();
+    expect(JSON.parse(writeResp.result!.content[0].text).parentId).toBe('P0000-feedback');
+  });
+
   it('explicit parentId overrides where', async () => {
     await client.callTool('tim_create_project', { label: 'P0601', content: 'Override Proj', memoryOnly: true });
     // Both sections ship with the project now; resolve them instead of adding twins.

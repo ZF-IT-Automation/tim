@@ -33,7 +33,7 @@ const USAGE =
   '  tim project interfaces [<P>]                   print the body (header with the id on stderr)\n' +
   '  tim project interfaces [<P>] --set-file <f|->  replace it from a file or stdin (--set "<text>" also works)\n' +
   '    One fact: tim_update({id, replace:[{old,new}]}) or append — no full rewrite needed.\n' +
-  'A project is a label (P0054), an alias or a name ("MAIMO", "game harness").';
+  'A project is a label (P0054), an alias or a name ("shop-api", "shop api").';
 
 class ProjectArgError extends Error {}
 
@@ -110,7 +110,13 @@ export async function cmdProject(args: string[]): Promise<void> {
         let target: { label: string; name: string } | null = null;
         let words = rest;
         if (rest.length >= 2) {
-          target = await resolve(store, rest[0]!).catch(() => null);
+          // A first argument shaped like a label is a project, never text: a mistyped
+          // label must not land, with the text, in this directory's project.
+          // ponytail: a mistyped name still counts as text; require quoting if that bites.
+          target = await resolve(store, rest[0]!).catch(err => {
+            if (/^P\d{4}$/i.test(rest[0]!)) throw err;
+            return null;
+          });
           if (target) words = rest.slice(1);
         }
         target ??= await resolve(store, currentProject());
@@ -128,7 +134,8 @@ export async function cmdProject(args: string[]): Promise<void> {
         const existing = await getProjectInterfaces(store, target.label);
         if (flagAt === -1) {
           if (!existing) {
-            console.log(`No interfaces recorded for ${show(target)} — tim project interfaces ${target.label} --set-file <file>`);
+            // stderr, like the header below: stdout redirected to a file must not hold this hint.
+            console.error(`No interfaces recorded for ${show(target)} — tim project interfaces ${target.label} --set-file <file>`);
           } else {
             // Header on stderr: stdout is the body alone, so a dump can be edited and set back.
             console.error(`${existing.id} · ${show(target)} · edit one fact: tim_update({id:"${existing.id}", replace:[{old,new}]})`);
