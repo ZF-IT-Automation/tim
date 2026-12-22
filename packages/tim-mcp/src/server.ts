@@ -27,6 +27,7 @@ import {
   type TaskRecord,
   isCodingNeedsReview,
   isTaskMarker,
+  isSecret,
   taskLastTouch,
 } from 'tim-store';
 import { formatProjectOutput, type ProjectSchema, type FormatProjectOutputOptions } from './project-output.js';
@@ -106,13 +107,31 @@ import {
  */
 const COMPACT_THRESHOLD = 50_000; // 50KB — compact above this
 
-function formatToolResponse(payload: unknown): string {
+function formatPayload(payload: unknown): string {
   // Build compact first (cheap), then prettify only if small
   const compact = JSON.stringify(payload);
   if (compact.length <= COMPACT_THRESHOLD) {
       return JSON.stringify(payload, null, 2);
   }
   return compact;
+}
+
+/** Keys that carry an entry's text or were derived from it. */
+const SECRET_TEXT_KEYS = ['title', 'content', 'summary', 'excerpt', 'metadata', 'tags', 'children', 'evidence', 'temporal'];
+
+/**
+ * Blank every entry in a tool result that is secret itself or through a parent: only its id and
+ * `secret: true` stay. Works on the serialized payload, so a tool that returns entries is covered
+ * without a check of its own.
+ */
+function maskSecretEntries(store: TimStore, payload: unknown): unknown {
+  return JSON.parse(JSON.stringify(payload ?? null), (_key, value) => {
+    if (typeof value?.id !== 'string' || !SECRET_TEXT_KEYS.some(k => k in value)) return value;
+    if (!isSecret(store.getDb(), value.id)) return value;
+    const masked = { ...value, secret: true };
+    for (const k of SECRET_TEXT_KEYS) delete masked[k];
+    return masked;
+  });
 }
 
 function findConfiguredMarker(cwd: string) {
@@ -1258,7 +1277,7 @@ async function bulkUpdate(
   return {
     content: [{
       type: 'text' as const,
-      text: formatToolResponse({ updated: updated.map(e => ({ id: e.id, title: e.title })), fields: Object.keys(patch) }),
+      text: formatPayload(maskSecretEntries(store, { updated: updated.map(e => ({ id: e.id, title: e.title })), fields: Object.keys(patch) })),
     }],
   };
 }
@@ -2209,7 +2228,7 @@ async function writeEntry(
 
   const tagsValidation = validateWriteTags(writeOpts.tags, writeOpts.metadata);
   if (!tagsValidation.ok) {
-    return { ok: false, message: formatToolResponse(tagsValidation) };
+    return { ok: false, message: formatPayload(tagsValidation) };
   }
 
   // Best-effort git provenance: which commit was HEAD when this
@@ -2258,7 +2277,7 @@ async function writeEntry(
       if (dupes.length > 0) {
         return {
           ok: false,
-          message: formatToolResponse({
+          message: formatPayload({
             status: 'duplicate_suspected',
             candidates: dupes,
             hint: 'A very similar entry already exists. To extend it: tim_read ' +
@@ -2540,6 +2559,10 @@ export function createMcpServer(
     const { name, arguments: rawArgs } = request.params;
     const args = applyArgAliases(name, rawArgs);
     scheduleAutoSync(name, s);
+    // The summarizer reads whole sessions through these two; blanked turns would break its run.
+    const readsSessions = name === 'tim_show_unsummarized' || name === 'tim_show_all_unsummarized';
+    const formatToolResponse = (payload: unknown) =>
+      formatPayload(readsSessions ? payload : maskSecretEntries(s, payload));
 
     try {
       switch (name) {
@@ -3298,7 +3321,7 @@ export function createMcpServer(
             content: [{
               type: 'text',
               text: JSON.stringify({
-                parentTitle: parent.title,
+                parentTitle: isSecret(s.getDb(), parent.id) ? '' : parent.title,
                 children: compact,
                 count: compact.length,
               }, null, 2),

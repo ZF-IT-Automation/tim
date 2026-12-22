@@ -30,7 +30,7 @@ export async function cmdSecret(args: string[]): Promise<void> {
           process.exit(1);
         }
         const count = await setSecretSubtree(store, id);
-        console.log(`✓ Secret set on ${id} (+${count - 1} descendants)`);
+        console.log(`✓ Secret set on ${id} and everything below it (${count} newly marked)`);
         break;
       }
       case 'status': {

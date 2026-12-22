@@ -1,6 +1,7 @@
 import type { Entry } from 'tim-core';
 import {
   findChildByKind,
+  isSecret,
   isSubstantiveSession,
   KIND_SESSION,
   KIND_SUMMARY_ROOT,
@@ -97,6 +98,7 @@ async function filterDeltaEntries(
 ): Promise<Entry[]> {
   const out: Entry[] = [];
   for (const entry of entries) {
+    if (isSecret(store.getDb(), entry.id)) continue;
     if (!(await isDeltaBookkeepingEntry(store, entry))) out.push(entry);
   }
   return out;

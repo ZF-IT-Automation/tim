@@ -160,21 +160,16 @@ export function materializeSecretSubtreeSync(
   return count;
 }
 
-/** BFS subtree; materialize secret via store.update() for sync staging. */
+/** Mark an entry and everything below it; returns how many rows were not marked before. */
 export async function setSecretSubtree(store: TimStore, id: string): Promise<number> {
   const db = store.getDb();
-  let count = 0;
-
-  for (const nodeId of collectSubtreeIds(db, id)) {
-    const row = db
-      .prepare('SELECT metadata FROM entries WHERE id = ?')
-      .get(nodeId) as { metadata: string } | undefined;
-    if (!row || rowHasSecret(row.metadata)) continue;
-    await store.update(nodeId, { metadata: { secret: true } });
-    count++;
-  }
-
-  return count;
+  const unmarked = collectSubtreeIds(db, id).filter(nodeId => {
+    const row = db.prepare('SELECT metadata FROM entries WHERE id = ?').get(nodeId) as { metadata: string };
+    return !rowHasSecret(row.metadata);
+  }).length;
+  // updateSync marks the subtree in its own transaction, also below a root that is marked already.
+  if (unmarked > 0) await store.update(id, { metadata: { secret: true } });
+  return unmarked;
 }
 
 /** After reparent: materialize secret on moved subtree when new parent is secret. */

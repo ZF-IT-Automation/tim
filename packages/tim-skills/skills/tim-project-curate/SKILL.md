@@ -24,8 +24,8 @@ From doctor keep the `DB:` path, the number after `Orphan entries:` and the line
 `Project schema:`. `tim_doctor({})` must print the same DB path in its first line. Another path,
 or no shell with `tim` → stop and tell the human. `tim snapshot` prints `snapshot: <file>`: the
 state before your changes, which the human can bring back with `tim restore`. `tim secret list`
-prints rows, not `No secret entries.` → step 2 and the tag inventory would read those entries' text: show
-the human the rows, ask which sections and tags hold them, leave those out and report them as unchecked.
+prints rows, not `No secret entries.` → the TIM tools do not show those entries: leave them where they
+are and report them as unchecked.
 
 ## 2. Survey
 
