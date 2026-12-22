@@ -4,12 +4,18 @@ All notable changes to TIM are documented in this file.
 
 ## [Unreleased]
 
+### Secret entries stay hidden (2026-12-22)
+
+- **MCP tools no longer return the text of a secret entry** — an entry that is marked secret, or sits below one that is, comes back from `tim_read` and every other JSON tool as its id with `secret: true`. Search (also by tag), `tim_show`, project briefings, the session delta and section lists leave it out. Before, only full-text search and the CLI did. Read such an entry with `tim viewer --show-secrets`.
+- **`tim export` and `tim_export` leave secret entries out** and report how many: `secret entries left out: N` in the text form, `secretOmitted` in the JSON result. A complete backup is `tim snapshot`.
+- **`tim_update` with `metadata: { secret: true }` marks the whole subtree**, like `tim secret set`. Before, it marked one entry and left the ones below it in the search index and out of `tim secret list`.
+
 ### MCP revision 2026-07-28 (2026-12-21)
 
 - **Both protocol generations on one server** — the MCP server runs on the MCP TypeScript SDK v2. A client that opens with `initialize` (any revision up to 2025-11-25) is served as before; a client that speaks revision 2026-07-28 gets `server/discover` and stateless requests. This holds for stdio and for the HTTP daemon. The installers register the stdio server, so no host needs reconfiguring.
 - **HTTP daemon: `/mcp` replaces `/sse` and `/messages`** — `server.js --http` serves one stateless endpoint, `POST http://127.0.0.1:<port>/mcp`; the two old routes answer 404. Flags, environment variables and the default port 3847 are unchanged. Restart the daemon after updating: `tim viewer` now sends its tool calls and edits to `/mcp`, which a daemon still running the old build does not serve. A client you pointed at `/sse` by hand needs the new URL.
 - **Tool names, descriptions and input schemas are unchanged.** A missing required parameter is reported with the same text as before. Other validation errors are worded by zod 4 and read differently.
-- **Tool annotations** — `tools/list` marks 21 tools that write nothing to the database as read-only (`readOnlyHint`), the tools that delete or overwrite as destructive (`destructiveHint`), and the write tools that are safe to repeat as idempotent (`idempotentHint`). A host may use this to run read-only calls in parallel or to repeat a call after a reconnect. `tim_read` and `tim_search` carry no hint, because they record which entries were read. The non-standard per-tool field `internal` is no longer sent.
+- **Tool annotations** — `tools/list` marks 22 tools that write nothing to the database as read-only (`readOnlyHint`), the tools that delete or overwrite as destructive (`destructiveHint`), and the write tools that are safe to repeat as idempotent (`idempotentHint`). A host may use this to run read-only calls in parallel or to repeat a call after a reconnect. `tim_read` and `tim_search` are among them: the read counters they update are not counted as a write. The non-standard per-tool field `internal` is no longer sent.
 - **`tools/list` may be cached for five minutes by 2026-07-28 clients** (`ttlMs: 300000`, `cacheScope: "public"`), so a change to `mcp.tools` or `remember.enabled` in `~/.tim/config.json` can take that long to show up there.
 
 ### Skills over MCP (2026-12-21)

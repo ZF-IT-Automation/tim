@@ -158,3 +158,24 @@ describe('tim_export', () => {
     db.close();
   });
 });
+
+describe('export leaves secret entries out', () => {
+  it('drops a marked entry and everything below it from both formats and says how many', async () => {
+    const root = await store.write('Root', { metadata: { label: 'P0001', prefix: 'P', seq: 1 } });
+    const vault = await store.write('Vault zebrakey', { parentId: root.id });
+    const key = await store.write('Key zebrakey', { parentId: vault.id });
+    await store.link(root.id, key.id, 'relates');
+    // Only the parent carries the mark, as older versions left it.
+    store.getDb().prepare(`UPDATE entries SET metadata = json_set(metadata, '$.secret', json('true')) WHERE id = ?`)
+      .run(vault.id);
+
+    const md = exportToMarkdown(store);
+    expect(md).toContain('# Root');
+    expect(md).not.toContain('zebrakey');
+    expect(md).toContain('secret entries left out: 2');
+
+    const outPath = path.join(tmpDir, 'secret.hmem');
+    expect(tim_export(store, outPath, { format: 'hmem' })).toMatchObject({ nodesExported: 0, secretOmitted: 2 });
+    expect(fs.readFileSync(outPath).includes('zebrakey')).toBe(false);
+  });
+});

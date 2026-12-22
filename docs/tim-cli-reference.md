@@ -418,7 +418,9 @@ P9999 · 0/5 exchanges · summary in 5
 
 ### 16. `tim export <path> [--format hmem|text]`
 
-Export database to `.hmem` or plain text format.
+Export database to `.hmem` or plain text format. Entries marked secret, and everything
+below them, are left out; the output says how many (`secret entries left out: N`, or
+`secretOmitted` in the JSON). Use `tim snapshot` for a complete backup.
 
 ```
 Usage: tim export <path.hmem> [--format hmem|text]
@@ -779,7 +781,8 @@ against one project's entries.
 
 Manage the `metadata.secret` marker on an entry subtree — set the secret boundary
 (one-directional: there is no unset), list marked entries, and check whether an entry
-inherits secrecy from an ancestor.
+inherits secrecy from an ancestor. MCP tools return a marked entry as its id with
+`secret: true` and leave it out of search, lists and briefings.
 
 ### 36. `tim viewer [--port <number>] [--host 127.0.0.1] [--db <path>] [--show-secrets]`
 

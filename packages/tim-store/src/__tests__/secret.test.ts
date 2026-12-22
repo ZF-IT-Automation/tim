@@ -30,6 +30,16 @@ describe('secret nodes', () => {
     }
   });
 
+  it('setSecretSubtree completes a subtree whose root is already marked', async () => {
+    const root = await store.write('Root', { metadata: { secret: true } });
+    const child = await store.write('Child', { parentId: root.id });
+    store.getDb().prepare(`UPDATE entries SET metadata = '{}' WHERE id = ?`).run(child.id);
+
+    expect(await setSecretSubtree(store, root.id)).toBe(1);
+    expect(store.readSync(child.id)!.metadata.secret).toBe(true);
+    expect(await setSecretSubtree(store, root.id)).toBe(0);
+  });
+
   it('create under secret parent inherits secret', async () => {
     const secret = await store.write('Secret root', { metadata: { secret: true } });
     const child = await store.write('Child under secret', { parentId: secret.id });

@@ -34,6 +34,8 @@ export interface HmemExportResult {
   entriesExported: number;
   nodesExported: number;
   linksExported: number;
+  /** Entries left out because they or a parent are marked secret. */
+  secretOmitted: number;
 }
 
 function rowToEntry(row: TimRowEntry): Entry {
@@ -65,6 +67,19 @@ function loadAllRows(store: TimStore): TimRowEntry[] {
     WHERE tombstoned_at IS NULL
     ORDER BY created_at ASC
   `).all() as TimRowEntry[];
+}
+
+/** Marked entries and everything below them, also below a parent that was flagged alone. */
+function loadSecretIds(store: TimStore): Set<string> {
+  const rows = store.getDb().prepare(`
+    WITH RECURSIVE secret(id) AS (
+      SELECT id FROM entries WHERE CAST(json_extract(metadata, '$.secret') AS INTEGER) = 1
+      UNION
+      SELECT c.id FROM entries c JOIN secret s ON c.parent_id = s.id
+    )
+    SELECT id FROM secret
+  `).all() as { id: string }[];
+  return new Set(rows.map(r => r.id));
 }
 
 function loadAllEdges(store: TimStore): Edge[] {
@@ -204,7 +219,10 @@ function renderMarkdownTree(
 }
 
 export function exportToMarkdown(store: TimStore, options: ExportOptions = {}): string {
-  const rows = loadAllRows(store);
+  const allRows = loadAllRows(store);
+  const secretIds = loadSecretIds(store);
+  const rows = allRows.filter(r => !secretIds.has(r.id));
+  const secretOmitted = allRows.length - rows.length;
   const exportIds = resolveExportSet(rows, options.entryFilter);
   const entries = rows
     .filter(r => exportIds.has(r.id))
@@ -237,7 +255,8 @@ export function exportToMarkdown(store: TimStore, options: ExportOptions = {}): 
   const parts = [
     `# TIM Export — ${new Date().toISOString()}`,
     '',
-    `Entries: ${entries.length}, Edges: ${edges.length}`,
+    `Entries: ${entries.length}, Edges: ${edges.length}`
+      + (secretOmitted > 0 ? `, secret entries left out: ${secretOmitted}` : ''),
     '',
   ];
 
@@ -254,7 +273,10 @@ export function exportToHmem(
   targetPath: string,
   options: ExportOptions = {},
 ): HmemExportResult {
-  const rows = loadAllRows(store);
+  const allRows = loadAllRows(store);
+  const secretIds = loadSecretIds(store);
+  const rows = allRows.filter(r => !secretIds.has(r.id));
+  const secretOmitted = allRows.length - rows.length;
   const exportIds = resolveExportSet(rows, options.entryFilter);
   const rowMap = new Map(rows.map(r => [r.id, r]));
   const prefixCounters = new Map<string, number>();
@@ -350,7 +372,7 @@ export function exportToHmem(
   transaction();
   db.close();
 
-  return { targetPath, entriesExported, nodesExported, linksExported };
+  return { targetPath, entriesExported, nodesExported, linksExported, secretOmitted };
 }
 
 export function tim_export(

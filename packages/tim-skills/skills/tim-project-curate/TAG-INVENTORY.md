@@ -28,8 +28,8 @@ human enables them with `"mcp": { "tools": "all" }` in `~/.tim/config.json` or e
    `tim_search({ tag: "#syncing", root: "<P>" })` returns them with an excerpt. Always pass
    `root`: the same tag can mean something else in another project. The names alone do not
    separate the third pattern from the first two; merge only what the entries show to be one subject.
-   A tag the human told you to leave out (it is on secret entries, step 1 of SKILL.md) is not
-   searched: its family stays as it is and goes into the report as unchecked.
+   A tag without hits is on secret entries only, which the tools do not show: its family stays as
+   it is and goes into the report as unchecked.
 4. **Propose and wait.** Per family: each member with its count, the name that wins, and why.
    Also name the families you leave intact. Rename nothing before the human agrees: a merge
    changes how the project's history is found. Inside a project clean-up the proposal goes on

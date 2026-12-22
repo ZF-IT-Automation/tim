@@ -9,6 +9,7 @@ import {
   KIND_EXCHANGES_ROOT,
   KIND_EXCHANGE_BATCH,
   CHARS_PER_TOKEN,
+  isSecret,
   isSubstantiveSession,
   parseSessionSubstance,
   isCountableUserExchange,
@@ -403,7 +404,8 @@ async function collectOpenWork(
   const activeDays = store.getProjectActiveDays(project.id);
   const repo = typeof project.metadata.path === 'string' ? project.metadata.path.trim() : '';
   const open = tasks.filter(task =>
-    task.project_label === projectLabel && !(task.status && CLOSED_TASK_STATUSES.has(task.status)));
+    task.project_label === projectLabel && !(task.status && CLOSED_TASK_STATUSES.has(task.status))
+    && !isSecret(store.getDb(), task.id));
   // Work logged under a task or pointing at it keeps the task fresh, like editing it would.
   const workLogged = store.getTaskWorkLoggedAt(open.map(t => t.id));
   const entries: OpenWorkEntry[] = [];

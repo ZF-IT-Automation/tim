@@ -1,6 +1,6 @@
 ---
 name: tim-secret-audit
-description: Keeps secrets stored in TIM, such as API keys, tokens and passwords, on this machine. Marks an entry and everything below it secret, checks what is marked, and before an export or a sync runs tells what it does with marked entries, builds an export without them and proves on the output file that they are gone. Use when the user wants something in TIM kept secret or private ("mark this secret", "keep the keys out of sync", "das ist geheim", "nicht syncen", "darf nicht raus"), before tim export or handing memory to a collaborator ("export this for my colleague", "Export für den Kollegen", "give them access to the memory"), and before a first tim sync push or another device joining the sync. A sync that fails or hangs belongs to tim-troubleshoot.
+description: Keeps secrets stored in TIM, such as API keys, tokens and passwords, on this machine. Marks an entry and everything below it secret, checks what is marked, and before an export or a sync runs tells what it does with marked entries and proves on the output that they were left out. Use when the user wants something in TIM kept secret or private ("mark this secret", "keep the keys out of sync", "das ist geheim", "nicht syncen", "darf nicht raus"), before tim export or handing memory to a collaborator ("export this for my colleague", "Export für den Kollegen", "give them access to the memory"), and before a first tim sync push or another device joining the sync. A sync that fails or hangs belongs to tim-troubleshoot.
 ---
 
 # Secret audit
@@ -13,10 +13,10 @@ What the mark changes:
 
 - Sync encrypts a secret entry a second time, with `TIM_SECRET_PASSPHRASE`. A device that pulls
   without it stores only a placeholder titled `🔒 [secret]`.
-- `tim_search` by `query` no longer finds the entry.
-- `tim export`, `tim_read` and `tim_search` by `tag` still return it in plain text, and a project
-  briefing lists its title. Check a secret entry with `tim secret` only: reading it puts the key
-  into this conversation.
+- The TIM tools stop showing the entry and everything below it: lists, search and briefings leave
+  it out, `tim_read` returns its id with `secret: true` and no text. No agent can read a key back;
+  the human reads it with `tim viewer --show-secrets`.
+- `tim export` leaves it out. The summarizer still sends a marked session's turns to its model.
 
 ## 1. Check what is marked
 
@@ -26,8 +26,7 @@ What the mark changes:
    ```bash
    tim secret list | awk -F'\t' 'NR>1 && $3=="no" {print $1}' | while read -r id; do tim secret set "$id"; done
    ```
-   This only adds the mark to entries below a row that lack it: a row flagged another way has
-   them, and until then the list lacks them and `tim_search` still returns them.
+   This only adds the mark to entries below a row that lack it, left behind by older versions.
 3. Every entry the human named must be in the list. For one entry `tim secret status <id>` prints
    `secret: true (own)`, `secret: true (inherited from <id>)` or `secret: false`.
 4. A named entry that is not in the list → section 2. Unmarked entries always leave the machine:
@@ -35,15 +34,14 @@ What the mark changes:
 
 ## 2. Mark
 
-`tim secret set <id>` marks the entry and everything below it. It prints `✓ Secret set on <id>` and
-a descendant count that is one too low (down to `+-1`) when the entry was marked before: ignore it.
+`tim secret set <id>` marks the entry and everything below it and prints how many entries were not
+marked before. `tim_update({ id: "<id>", metadata: { secret: true } })` does the same.
 
 - Mark when the human asked for the entry to stay secret, otherwise ask first: no unset exists.
+- Mark the entry that holds the keys, not a project: a marked project is empty for every agent.
 - The id is in the result of the write that created the entry, or in
   `tim_search({ query: "<title>", root: "<P>" })` with `<P>` the project label. A hit shows the
   start of the body, so search for the entry that groups the keys, not for a key.
-- Use this command only. `tim_update` with `metadata: { secret: true }` flags one entry and leaves
-  the entries below it searchable.
 - An entry written or moved under a marked entry is marked automatically: file new keys there.
 - A deleted entry (`irrelevant: true`) is still exported: mark it too if it holds a key.
 - The mark takes nothing back. A key that was synced or exported before it was marked has left
@@ -51,11 +49,14 @@ a descendant count that is one too low (down to `+-1`) when the entry was marked
 
 ## 3. Export
 
-`tim export` has no filter and ignores the mark. It writes every entry of every project in the
-database: `--format text` prints titles and bodies, `tim export <file>` writes titles and tags
-into a SQLite file. `No secret entries.` in section 1 → run it as it is. While that list has
-rows, a plain `tim export` must stay on this machine: build the export from a copy without the
-secret entries and prove it on the output file. Follow [EXPORT.md](EXPORT.md) step by step.
+`tim export` writes every unmarked entry of every project, deleted ones included, and overwrites a
+file of that name. Finish section 1, export, then compare `<N>` with the rows of `tim secret list`:
+
+- `tim export --format text > <file>` (titles, bodies) → line 3 ends `secret entries left out: <N>`.
+- `tim export <file>` (SQLite: titles, tags) → the printed JSON has `"secretOmitted": <N>`.
+
+`<N>` lower, or missing while the list has rows → delete the file, hand nothing out and tell the
+human. A backup that keeps the secret entries is `tim snapshot`; it stays on this machine.
 
 ## 4. Sync
 
@@ -72,7 +73,7 @@ secret entries and prove it on the output file. Follow [EXPORT.md](EXPORT.md) st
 ## Done
 
 - Marking: `tim secret status <id>` prints `secret: true` for every entry the human named.
-- Export: the block in EXPORT.md printed its proof line with count 0. Report what EXPORT.md lists.
+- Export: the count matches. Report the file's path, the count, and that every other entry is in it.
 - Sync: section 1 is finished and the human knows which passphrase may be handed out.
 
 Stop and ask the human when a step says so, when it is unclear which entries are secret, or when

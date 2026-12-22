@@ -51,7 +51,9 @@ import {
   recordFromPayload,
   remoteEdgeWins,
 } from './sync-methods.js';
-import { assertEntryUnlocked, assertNoLockInternalMetadata, isSecret, parentIsSecret } from './secret.js';
+import {
+  assertEntryUnlocked, assertNoLockInternalMetadata, isSecret, materializeSecretSubtreeSync, parentIsSecret,
+} from './secret.js';
 import {
   assertValidEvidenceMetadata,
   assertValidCallerTemporalMetadata,
@@ -868,7 +870,7 @@ export class TimStore implements MemoryInterface {
         }
 
         const child = rowToEntry(row);
-        if (TimStore.matchesSuppressed(suppressPatterns, child)) continue;
+        if (this.isHidden(suppressPatterns, child)) continue;
         children.push(child);
         // Load session subtrees newest-first so the newest sessions survive
         // budget truncation (Recent-Sessions sort bug).
@@ -1136,12 +1138,16 @@ ${zeroExchangeFilter}
     return filter?.enforceSuppression ? this.filterSuppressed(entries) : entries;
   }
 
-  /** Drop entries matching active suppress patterns — for retrieval paths
-   *  that assemble result sets outside read()/search() (e.g. tim_show). */
+  /** Drop secret entries and those matching active suppress patterns — for retrieval
+   *  paths that assemble result sets outside read()/search() (e.g. tim_show). */
   filterSuppressed(entries: Entry[]): Entry[] {
     const patterns = this.loadActiveSuppressPatterns();
-    if (patterns.length === 0) return entries;
-    return entries.filter(e => !TimStore.matchesSuppressed(patterns, e));
+    return entries.filter(e => !this.isHidden(patterns, e));
+  }
+
+  /** The one retrieval gate: suppressed by pattern, or secret itself or through a parent. */
+  private isHidden(patterns: string[], entry: Entry): boolean {
+    return TimStore.matchesSuppressed(patterns, entry) || isSecret(this.db, entry.id);
   }
 
   /** Get all entries with a given metadata.kind value (no parent filter). */
@@ -2467,6 +2473,8 @@ ${zeroExchangeFilter}
         updated.accessed_at, updated.updated_at, updated.lww_device, id
       );
       this.insertStagingSync(updated, timestamp, updated.confidence);
+      // A secret mark covers the subtree: the FTS index and `tim secret list` read each row's own flag.
+      if (patch.metadata?.secret === true) materializeSecretSubtreeSync(this.db, id, this.deviceId);
     })();
 
     return rowToEntry(updated);
@@ -2872,7 +2880,7 @@ ${zeroExchangeFilter}
     const proj = row ? rowToEntry(row) : null;
     if (
       proj
-      && !TimStore.matchesSuppressed(patterns, proj)
+      && !this.isHidden(patterns, proj)
       && this.entryMatchesSearchFilters(proj, options, scopeRootId, asOf)
       && !ranked.some(e => e.id === proj.id)
     ) {
@@ -3049,7 +3057,9 @@ ${zeroExchangeFilter}
       rows = this.db.prepare(sql).all(...params) as RowEntry[];
     }
 
-    return rows.map(rowToEntry);
+    // The FTS index skips only rows flagged themselves; a row below a parent that was flagged
+    // alone (before updateSync marked the whole subtree) is still indexed.
+    return rows.map(rowToEntry).filter(e => !isSecret(this.db, e.id));
   }
 
   /** Apply metadata filters — status uses search resolution (plain notes have no status). */
@@ -3144,9 +3154,6 @@ ${zeroExchangeFilter}
     const queryKeys = new Set(terms.map(t => keyOf.get(t) ?? t)).size;
     return [...matches.values()]
       .filter(m => !home || m.keys.size >= Math.min(2, queryKeys))
-      // FTS skips only rows flagged themselves; a subtree marked secret later stays indexed,
-      // and the hook sends these hits to Jev.
-      .filter(m => !isSecret(this.db, m.entry.id))
       .map(m => ({
         ...m,
         score: m.keys.size
@@ -4132,7 +4139,7 @@ ${zeroExchangeFilter}
       rows
         .map(rowToEntry)
         .filter(e => e.tags.includes(needle))
-        .filter(e => !TimStore.matchesSuppressed(patterns, e)),
+        .filter(e => !this.isHidden(patterns, e)),
       filters,
     ).slice(0, topK);
   }
