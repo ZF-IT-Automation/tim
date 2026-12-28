@@ -14,6 +14,7 @@ import {
 } from 'tim-hooks';
 import type { UnsummarizedBatch } from '../mcp-client.js';
 import * as mcpClient from '../mcp-client.js';
+import * as generateSummaryModule from '../generate-summary.js';
 import { runSummarizerLoop, mergeProjectSummary } from '../summarize.js';
 
 const TEST_ROOT = path.join(os.tmpdir(), 'tim-test-runs');
@@ -171,7 +172,7 @@ describe('pipeline e2e — happy path', () => {
     expect(summaryRoot!.metadata.summary ?? '').toBe('');
   });
 
-  it('runSummarizerLoop orchestration writes one batch via mocked MCP', async () => {
+  it('runSummarizerLoop orchestration writes no batch without a chain', async () => {
     await sessions.logExchange(SESSION_ID, [
       { role: 'user', content: 'Q1' },
       { role: 'agent', content: 'A1' },
@@ -202,18 +203,18 @@ describe('pipeline e2e — happy path', () => {
     });
 
     const count = await runSummarizerLoop(SESSION_ID);
-    expect(count).toBe(1);
+    expect(count).toBe(0);
     expect(close).toHaveBeenCalled();
-    expect(mcpClient.callTimTool).toHaveBeenCalledWith(
+    // Nothing new to condense: an existing rollup must not be rewritten.
+    expect(mcpClient.callTimTool).not.toHaveBeenCalledWith(
       expect.anything(),
       'tim_rollup_session_summary',
-      { sessionId: SESSION_ID },
+      expect.anything(),
     );
 
     const depth4 = (await store.loadProject(PROJECT_ID, { depth: 4, budget: 200 }))!;
-    const batches = batchSummaryNodes(depth4);
-    expect(batches).toHaveLength(1);
-    expect(batches[0]!.content).toContain('[ALL SUMMARIZER CLIs FAILED');
+    expect(batchSummaryNodes(depth4)).toHaveLength(0);
+    expect((await sessions.showUnsummarized(SESSION_ID)).exchanges).toHaveLength(2);
   });
 
   it('mergeProjectSummary surfaces text at depth 3', async () => {
@@ -287,7 +288,7 @@ describe('pipeline e2e — edge cases', () => {
     });
   }
 
-  it('empty chain → FALLBACK_MARKER lands in summary tree', async () => {
+  it('empty chain → nothing stored, exchanges stay pending', async () => {
     await startSession(2);
     await sessions.logExchange(SESSION_ID, [
       { role: 'user', content: 'only-q' },
@@ -296,16 +297,14 @@ describe('pipeline e2e — edge cases', () => {
     mockMcpToStore(SESSION_ID);
 
     const count = await runSummarizerLoop(SESSION_ID);
-    expect(count).toBe(1);
+    expect(count).toBe(0);
 
     const depth4 = (await store.loadProject(PROJECT_ID, { depth: 4, budget: 200 }))!;
-    const batches = batchSummaryNodes(depth4);
-    expect(batches).toHaveLength(1);
-    expect(batches[0]!.content).toContain('[ALL SUMMARIZER CLIs FAILED — main agent please resummarize batch 1]');
-    expect(batches[0]!.content).toContain('Q: only-q');
+    expect(batchSummaryNodes(depth4)).toHaveLength(0);
+    expect((await sessions.showUnsummarized(SESSION_ID)).exchanges.map(e => e.userContent)).toEqual(['only-q']);
   });
 
-  it('all CLIs fail (nonexistent binary) → FALLBACK_MARKER in tree', async () => {
+  it('all CLIs fail (nonexistent binary) → nothing stored, next run summarizes', async () => {
     vi.mocked(loadConfig).mockReturnValueOnce({
       dbPath: ':memory:',
       deviceId: 'test',
@@ -322,12 +321,31 @@ describe('pipeline e2e — edge cases', () => {
     ]);
     mockMcpToStore(SESSION_ID);
 
-    const count = await runSummarizerLoop(SESSION_ID);
-    expect(count).toBe(1);
-    const depth4 = (await store.loadProject(PROJECT_ID, { depth: 4 }))!;
-    const batchContent = batchSummaryNodes(depth4)[0]!.content;
-    // When all CLIs fail, heuristic produces Q&A-style summary (not old FALLBACK_MARKER)
-    expect(batchContent).toContain('Q1:');
+    const onDegraded = vi.fn();
+    expect(await runSummarizerLoop(SESSION_ID, { onDegraded })).toBe(0);
+    expect(onDegraded).toHaveBeenCalledWith({ batchIndex: 1, status: 'failed' });
+    expect(batchSummaryNodes((await store.loadProject(PROJECT_ID, { depth: 4 }))!)).toHaveLength(0);
+
+    // The chain works again: the same exchanges are picked up.
+    const detailed = vi.spyOn(generateSummaryModule, 'generateSummaryDetailed')
+      .mockResolvedValue({ text: '- did x', status: 'ok' });
+    expect(await runSummarizerLoop(SESSION_ID)).toBe(1);
+    detailed.mockRestore();
+    expect(batchSummaryNodes((await store.loadProject(PROJECT_ID, { depth: 4 }))!)[0]!.content).toBe('- did x');
+  });
+
+  it('a reply without any summary text is a failure, not an empty summary', async () => {
+    await startSession(2);
+    await sessions.logExchange(SESSION_ID, [
+      { role: 'user', content: 'x' },
+      { role: 'agent', content: 'y' },
+    ]);
+    mockMcpToStore(SESSION_ID);
+    const detailed = vi.spyOn(generateSummaryModule, 'generateSummaryDetailed')
+      .mockResolvedValue({ text: 'SUBSTANCE: real\nTAGS: #design', status: 'ok' });
+    expect(await runSummarizerLoop(SESSION_ID)).toBe(0);
+    detailed.mockRestore();
+    expect((await sessions.showUnsummarized(SESSION_ID)).exchanges).toHaveLength(1);
   });
 
   it('empty batch → runSummarizerLoop writes 0 summaries', async () => {
@@ -360,7 +378,10 @@ describe('pipeline e2e — edge cases', () => {
     expect(onBatchFull.mock.calls.map(c => c[0].batchIndex)).toEqual([1, 2]);
 
     mockMcpToStore(SESSION_ID);
+    const detailed = vi.spyOn(generateSummaryModule, 'generateSummaryDetailed')
+      .mockResolvedValue({ text: '- summary', status: 'ok' });
     const count = await runSummarizerLoop(SESSION_ID);
+    detailed.mockRestore();
     expect(count).toBe(3);
 
     const { batchesSummarized } = await deriveCounters(store, SESSION_ID);

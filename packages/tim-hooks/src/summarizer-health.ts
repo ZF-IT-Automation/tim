@@ -43,7 +43,7 @@ export function writeSummarizerHealth(health: SummarizerHealth, file = summarize
   fs.renameSync(tmp, file);
 }
 
-/** Last FAIL line from the tail of the global summarizer log (SKIP lines are not failures). */
+/** Last FAIL or NO_CHAIN line from the tail of the global summarizer log (SKIP lines are not failures). */
 export function lastFailLine(logFile = path.join(getTimDir(), 'summarizer.log')): string | null {
   try {
     const size = fs.statSync(logFile).size;
@@ -55,7 +55,7 @@ export function lastFailLine(logFile = path.join(getTimDir(), 'summarizer.log'))
     } finally {
       fs.closeSync(fd);
     }
-    const lines = buf.toString('utf8').split('\n').filter(l => / FAIL /.test(l));
+    const lines = buf.toString('utf8').split('\n').filter(l => / (FAIL|NO_CHAIN) /.test(l));
     const last = lines.at(-1)?.trim();
     return last ? last.slice(0, 300) : null;
   } catch {

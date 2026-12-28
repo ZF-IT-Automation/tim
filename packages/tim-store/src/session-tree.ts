@@ -1,6 +1,7 @@
 import type { Entry } from 'tim-core';
 import type { TimStore } from './store.js';
 import { isCountableUserExchange } from './harness-prompt.js';
+import { isDegradedSummary } from './summary-failure.js';
 
 export const SESSIONS_SECTION_TITLE = 'Sessions';
 export const SUMMARY_NODE_TITLE = 'Summary';
@@ -31,7 +32,7 @@ export function foldBatchSummaries(batches: Pick<Entry, 'content' | 'metadata'>[
   const sorted = [...batches].sort(
     (a, b) => (Number(a.metadata.batch_index) || 0) - (Number(b.metadata.batch_index) || 0),
   );
-  return sorted.map(b => b.content || '').filter(Boolean).join('\n\n---\n\n');
+  return sorted.map(b => b.content || '').filter(t => t && !isDegradedSummary(t)).join('\n\n---\n\n');
 }
 
 export interface DerivedCounters {
@@ -102,7 +103,7 @@ export async function deriveCounters(
   let batchesSummarized = 0;
   if (summaryNode) {
     const batches = await store.getChildByKind(summaryNode.id, KIND_BATCH);
-    batchesSummarized = batches.length;
+    batchesSummarized = batches.filter(b => !isDegradedSummary(b.content)).length;
   }
 
   return { exchangeCount, batchesSummarized };
@@ -135,7 +136,8 @@ export function deriveCountersSync(
 
   let batchesSummarized = 0;
   if (summaryNode) {
-    batchesSummarized = store.getChildByKindSync(summaryNode.id, KIND_BATCH).length;
+    batchesSummarized = store.getChildByKindSync(summaryNode.id, KIND_BATCH)
+      .filter(b => !isDegradedSummary(b.content)).length;
   }
 
   return { exchangeCount, batchesSummarized };

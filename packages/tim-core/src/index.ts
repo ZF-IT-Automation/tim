@@ -32,6 +32,7 @@ export {
   type MemoryCoverageLatestRollup,
   type MemoryCoverageWorkState,
   type MemorySummaryCoverageReport,
+  type MemorySummaryWaiting,
   type MemorySyncTelemetryState,
   type MemorySyncTelemetryReport,
   type MemoryHealthReport,

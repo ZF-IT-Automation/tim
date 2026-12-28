@@ -211,6 +211,14 @@ export {
   type SummarySkipReason,
   type SummarySkipped,
 } from './summary-skipped.js';
+export {
+  SUMMARY_RETRY_MS,
+  clearSummaryFailure,
+  isDegradedSummary,
+  readSummaryFailure,
+  recordSummaryFailure,
+  type SummaryFailure,
+} from './summary-failure.js';
 export { formatEntryId, sessionShortFromMetadata } from './entry-id.js';
 export {
   ackStaging,

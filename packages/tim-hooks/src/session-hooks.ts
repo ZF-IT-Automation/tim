@@ -10,7 +10,9 @@ import {
   ErrorLogger,
   isSummarySkipCurrent,
   markSummarySkipped,
+  readSummaryFailure,
   readSummarySkipped,
+  SUMMARY_RETRY_MS,
   type TimStore,
 } from 'tim-store';
 import {
@@ -45,6 +47,7 @@ export type SessionStopReason =
   | 'no-marker'
   | 'no-session'
   | 'below-threshold'
+  | 'backoff'
   | 'locked'
   | 'spawn-failed';
 
@@ -103,6 +106,7 @@ export interface MaybeSpawnSummarizerOptions {
   /** Skip pending threshold — use when a batch just filled (live trigger). */
   batchFull?: boolean;
   timeoutSec?: number;
+  now?: () => number;
   /** Session to summarize; when omitted, resolved from the store for marker.project + cwd. */
   sessionId?: string;
 }
@@ -135,6 +139,11 @@ export async function maybeSpawnSummarizer(
   const pending = exchangeCount - batchesSummarized * batchSize;
   if (!opts.batchFull && pending < batchSize) {
     return { spawned: false, reason: 'below-threshold', pending };
+  }
+  // A failed run leaves the exchanges pending, so every turn would pass the gate above.
+  const failure = readSummaryFailure(sessionEntry.metadata);
+  if (failure && (opts.now ?? Date.now)() - Date.parse(failure.at) < SUMMARY_RETRY_MS) {
+    return { spawned: false, reason: 'backoff', pending };
   }
 
   if (!acquireLock(cwd)) return { spawned: false, reason: 'locked', pending };
@@ -402,6 +411,7 @@ export async function sweepIdleSessions(
       spawn: opts.spawn,
       batchFull: true,
       sessionId,
+      now: nowMs,
     });
     results.push({ sessionId, reason: res.reason });
     if (res.spawned) {

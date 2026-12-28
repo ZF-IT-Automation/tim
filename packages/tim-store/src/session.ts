@@ -2,6 +2,7 @@ import type { Entry } from 'tim-core';
 import { buildAgentDerivedSessionEvidence, loadConfig } from 'tim-core';
 import type { TimStore } from './store.js';
 import { batchHasUncoveredExchanges } from './session-coverage.js';
+import { isDegradedSummary } from './summary-failure.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -552,7 +553,7 @@ export class SessionManager {
       .sort((a, b) => Number(a.metadata.batch_index) - Number(b.metadata.batch_index));
     const summaryBatches = await this.store.getChildByKind(summaryNode.id, KIND_BATCH);
     const summaryByIndex = new Map(
-      summaryBatches.map(s => [Number(s.metadata.batch_index), s]),
+      summaryBatches.filter(s => !isDegradedSummary(s.content)).map(s => [Number(s.metadata.batch_index), s]),
     );
 
     let targetBatchIndex: number | null = null;
@@ -617,7 +618,7 @@ export class SessionManager {
         // own earlier draft of the same material as rolling context.
         if (Number(s.metadata.batch_index) === batchIndex) continue;
         const text = (s.content || '').trim();
-        if (text) previousSummaries.push(text);
+        if (text && !isDegradedSummary(text)) previousSummaries.push(text);
       }
     }
 
@@ -744,7 +745,7 @@ export class SessionManager {
       const existingSeqTo = Number(existing.metadata.seq_to);
       const rangeCovered =
         range.seqFrom >= existingSeqFrom && range.seqTo <= existingSeqTo;
-      if (rangeCovered) return existing;
+      if (rangeCovered && !isDegradedSummary(existing.content)) return existing;
 
       const mergedFrom = Math.min(existingSeqFrom, range.seqFrom);
       const mergedTo = Math.max(existingSeqTo, range.seqTo);
@@ -817,7 +818,8 @@ export class SessionManager {
   private syncSessionBatchesSummarized(sessionId: string, summaryNodeId: string): void {
     const session = this.store.readSync(sessionId);
     if (!session) return;
-    const batchesSummarized = this.store.getChildByKindSync(summaryNodeId, KIND_BATCH).length;
+    const batchesSummarized = this.store.getChildByKindSync(summaryNodeId, KIND_BATCH)
+      .filter(b => !isDegradedSummary(b.content)).length;
     this.store.updateSync(sessionId, {
       metadata: { ...session.metadata, batches_summarized: batchesSummarized },
     });

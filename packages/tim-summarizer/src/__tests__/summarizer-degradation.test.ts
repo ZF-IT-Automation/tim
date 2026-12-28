@@ -72,14 +72,12 @@ describe('degraded summarizer outcomes are observable', () => {
     const close = vi.fn();
     vi.spyOn(mcpClient, 'connectTimMcp').mockResolvedValue({ close } as never);
     vi.spyOn(mcpClient, 'callTimTool')
-      .mockResolvedValueOnce(batch)
-      .mockResolvedValueOnce({ id: 'written' })
-      .mockResolvedValueOnce({ id: 'summary-root' });
+      .mockResolvedValueOnce(batch);
 
     const onDegraded = vi.fn();
     const count = await runSummarizerLoop('sess-degraded', { onDegraded });
 
-    expect(count).toBe(1);
+    expect(count).toBe(0);
     expect(onDegraded).toHaveBeenCalledWith({ batchIndex: 1, status: 'no-chain' });
   });
 });

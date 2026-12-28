@@ -36,7 +36,7 @@ export function ensureSummarizerChain(configPath = getConfigPath()): string {
   const summarizer = (raw.summarizer ?? {}) as Record<string, unknown>;
   if (Array.isArray(summarizer.chain)) return `✓ Summarizer chain: kept as configured in ${configPath}`;
   if (!resolveOnPath('claude')) {
-    return `⚠ No summarizer chain configured and Claude Code not on PATH — summaries fall back to raw transcripts. ` +
+    return `⚠ No summarizer chain configured and Claude Code not on PATH — sessions stay unsummarized. ` +
       `Add a "summarizer.chain" to ${configPath} (see README).`;
   }
   raw.summarizer = { ...summarizer, chain: [{ cli: 'claude', model: 'haiku' }] };
@@ -80,7 +80,7 @@ export async function auditSummarizerHealth(
 
   if (chain.length === 0) {
     issues.push(
-      `no summarizer chain configured — every summary falls back to a raw transcript. ` +
+      `no summarizer chain configured — sessions stay unsummarized. ` +
         `Add a "summarizer" block to ${getConfigPath()}.`,
     );
   } else if (!resolveOnPath(commandForCli(first!.cli))) {

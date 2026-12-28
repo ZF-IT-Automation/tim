@@ -38,10 +38,15 @@ interface MemoryHealthReport {
 | `pendingRangesTruncated` / `coveredRangesTruncated` | True when totals exceed the sample cap |
 | `latestBatchSummary` | Globally latest **successful** batch-summary ref (non-empty body; no placeholder) |
 | `latestRollup` | Globally latest session-summary-root with non-empty rollup metadata |
+| `waiting` | Present when a summarizer run failed or was given up: `exchangeCount`, `sessionCount`, `since` (oldest waiting exchange), `lastError`, `lastErrorAt`. Includes sessions the idle sweep skipped for now |
 
 **Flat/unbound sessions:** `sessionStart` + `sessionLog` exchanges count as observed. Checkpoint or rollup evidence with valid session sequence sources may establish coverage; otherwise exchanges stay pending. They are never reported as absent.
 
 **Partial sessions:** A batch summary does not imply full coverage. Exchanges logged after a partial summary remain `pending` even when a summary node exists.
+
+**Failed model chain:** When no model answers, the summarizer stores nothing. The exchanges stay pending, the session carries `metadata.summary_failure` (`at`, `error`) until a batch succeeds, and no new run starts for that session for 15 minutes. The idle sweep gives up after three failed runs and tries again after six hours or when the session grows. Until then the exchanges are listed under `waiting`, not as covered. The error text of a secret session is withheld.
+
+**Degraded text from older versions:** A stored raw transcript (`Batch N (M exchanges)…` / `Prior themes: …`) or a `[ALL SUMMARIZER CLIs FAILED` marker does **not** establish coverage. The next run replaces it.
 
 **Legacy ranges:** Missing, nonnumeric, or reversed `seq_from`/`seq_to` do **not** establish coverage (`rangeKnown: false`). Associated exchanges stay pending.
 
@@ -74,6 +79,7 @@ Local filesystem telemetry only — health does **not** probe the sync server.
 `guidance` is an ordered string list for operators. Examples:
 
 - Pending summarization → inspect idle sweep / `showUnsummarized`
+- Failed or given-up summarizer runs → fix the chain (`~/.tim/summarizer.log`, `tim doctor`); the exchanges are picked up again
 - Invalid summary range → resummarize; do not fabricate bounds
 - Sync disconnected, invalid config/JSON/timestamps, unbound or mismatched identity, or unacked staging → see `tim sync audit --json`
 

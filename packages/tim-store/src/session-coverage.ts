@@ -2,6 +2,7 @@ import { parseEvidenceMetadata } from 'tim-core';
 import type { Entry } from 'tim-core';
 import type { TimStore } from './store.js';
 import { isCountableUserExchange } from './harness-prompt.js';
+import { isDegradedSummary } from './summary-failure.js';
 import {
   deriveCounters,
   findChildByKind,
@@ -207,7 +208,7 @@ export async function deriveSessionCoverage(
     ? await store.getChildByKind(summaryNode.id, KIND_BATCH)
     : [];
   const summaryByIndex = new Map(
-    summaryBatches.map(s => [Number(s.metadata.batch_index), s]),
+    summaryBatches.filter(s => !isDegradedSummary(s.content)).map(s => [Number(s.metadata.batch_index), s]),
   );
 
   for (const batchNode of exchangeBatches) {
