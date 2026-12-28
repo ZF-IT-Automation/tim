@@ -28,6 +28,7 @@ import {
   isCodingNeedsReview,
   isTaskMarker,
   isSecret,
+  hasAncestor,
   taskLastTouch,
 } from 'tim-store';
 import { formatProjectOutput, type ProjectSchema, type FormatProjectOutputOptions } from './project-output.js';
@@ -1434,26 +1435,13 @@ function countDescendants(store: TimStore, id: string): number {
   const row = store.getDb().prepare(`
     WITH RECURSIVE descendants(id) AS (
       SELECT id FROM entries WHERE parent_id = ? AND tombstoned_at IS NULL
-      UNION ALL
+      UNION -- not UNION ALL: must end on a parent cycle
       SELECT e.id FROM entries e JOIN descendants d ON e.parent_id = d.id
       WHERE e.tombstoned_at IS NULL
     )
-    SELECT COUNT(*) AS count FROM descendants
-  `).get(id) as { count: number };
+    SELECT COUNT(*) AS count FROM descendants WHERE id != ?
+  `).get(id, id) as { count: number };
   return row.count;
-}
-
-function isDescendantOf(store: TimStore, maybeDescendantId: string, ancestorId: string): boolean {
-  const row = store.getDb().prepare(`
-    WITH RECURSIVE ancestors(id, parent_id) AS (
-      SELECT id, parent_id FROM entries WHERE id = ?
-      UNION ALL
-      SELECT e.id, e.parent_id FROM entries e JOIN ancestors a ON e.id = a.parent_id
-      WHERE e.tombstoned_at IS NULL
-    )
-    SELECT 1 AS found FROM ancestors WHERE id = ? LIMIT 1
-  `).get(maybeDescendantId, ancestorId) as { found: number } | undefined;
-  return !!row;
 }
 
 async function dryRunMove(store: TimStore, id: string, newParentId: string | null, order?: number): Promise<Record<string, unknown>> {
@@ -1464,7 +1452,7 @@ async function dryRunMove(store: TimStore, id: string, newParentId: string | nul
   const nextParent = newParentId ? await store.read(newParentId, { includeChildren: false }) : null;
   if (newParentId && !nextParent) throw new Error(`parent not found: ${newParentId}`);
 
-  const cycleRisk = newParentId ? (newParentId === id || isDescendantOf(store, newParentId, id)) : false;
+  const cycleRisk = newParentId ? (newParentId === id || hasAncestor(store.getDb(), newParentId, id)) : false;
   const nextDepth = nextParent ? Math.min(nextParent.depth + 1, 5) : 1;
   return {
     wouldMove: entry.parentId !== (newParentId ?? null) || order !== undefined,

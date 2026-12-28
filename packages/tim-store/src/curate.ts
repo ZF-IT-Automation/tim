@@ -61,6 +61,28 @@ function getEntry(db: Database.Database, id: string): RowEntry | undefined {
   return db.prepare('SELECT * FROM entries WHERE id = ?').get(id) as RowEntry | undefined;
 }
 
+/** True if ancestorId is above id. The visited set ends the walk when the data already holds a cycle. */
+export function hasAncestor(db: Database.Database, id: string, ancestorId: string): boolean {
+  const parentOf = db.prepare('SELECT parent_id FROM entries WHERE id = ?');
+  const visited = new Set<string>();
+  let current: string | null = id;
+  while (current && !visited.has(current)) {
+    visited.add(current);
+    const row = parentOf.get(current) as { parent_id: string | null } | undefined;
+    if (row?.parent_id === ancestorId) return true;
+    current = row?.parent_id ?? null;
+  }
+  return false;
+}
+
+/** Call before the first write: a cycle cuts the subtree off its project and never ends a tree walk. */
+export function assertNoParentCycle(db: Database.Database, id: string, parentId: string): void {
+  if (parentId === id) throw new Error(`Entry cannot be its own parent: ${id}`);
+  if (hasAncestor(db, parentId, id)) {
+    throw new Error(`Cannot put entry ${id} under ${parentId}: ${parentId} is a descendant of ${id}`);
+  }
+}
+
 function stageEntry(db: Database.Database, row: RowEntry, device = 'local'): void {
   const now = new Date().toISOString();
   const ts = Date.now();
@@ -211,7 +233,7 @@ export class CurateManager {
       if (newParentId !== null) {
         const parent = getEntry(this.db, newParentId);
         if (!parent) throw new Error(`Parent not found: ${newParentId}`);
-        if (newParentId === id) throw new Error('Entry cannot be its own parent');
+        assertNoParentCycle(this.db, id, newParentId);
       }
 
       let newDepth = 1;
@@ -252,17 +274,18 @@ export class CurateManager {
       this.db.prepare('UPDATE entries SET metadata = ? WHERE id = ?')
         .run(JSON.stringify(meta), id);
 
-      // Cascade depth to descendants via recursive CTE
+      // Cascade depth to descendants via recursive CTE. UNION, not UNION ALL: dropping rows
+      // already seen ends the recursion even on a parent cycle (depth is capped at 5).
       this.db.prepare(`
         WITH RECURSIVE tree(id, depth) AS (
           SELECT id, depth FROM entries WHERE id = ?
-          UNION ALL
+          UNION
           SELECT e.id, MIN(t.depth + 1, 5)
           FROM entries e
           INNER JOIN tree t ON e.parent_id = t.id
         )
         UPDATE entries SET depth = (
-          SELECT tree.depth FROM tree WHERE tree.id = entries.id
+          SELECT MIN(tree.depth) FROM tree WHERE tree.id = entries.id
         )
         WHERE id IN (SELECT id FROM tree)
       `).run(id);
@@ -270,7 +293,7 @@ export class CurateManager {
       const affectedIds = this.db.prepare(`
         WITH RECURSIVE tree(id) AS (
           SELECT id FROM entries WHERE id = ?
-          UNION ALL
+          UNION
           SELECT e.id FROM entries e
           INNER JOIN tree t ON e.parent_id = t.id
         )

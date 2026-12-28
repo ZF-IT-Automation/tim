@@ -187,7 +187,7 @@ export {
   KIND_COMMIT,
   COMMIT_TAG,
 } from './commit-tree.js';
-export { CurateManager, type UpdateManyFlags } from './curate.js';
+export { CurateManager, hasAncestor, type UpdateManyFlags } from './curate.js';
 export {
   ConsolidationManager,
   type ConsolidationCandidate,

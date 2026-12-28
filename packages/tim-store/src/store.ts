@@ -30,7 +30,7 @@ import {
   MIGRATIONS,
   type MigrationRunResult,
 } from './schema.js';
-import { CurateManager } from './curate.js';
+import { CurateManager, assertNoParentCycle, hasAncestor } from './curate.js';
 import { ConsolidationManager } from './consolidate.js';
 import { metadataNeedsCoercion, parseAndCoerceMetadata, isIdeaMarker, isTaskMarker, normalizeTaskValue } from './metadata-coerce.js';
 import { applyIdeaPromote, type PromoteResult } from './idea-promote.js';
@@ -1792,7 +1792,9 @@ ${zeroExchangeFilter}
 
   private findProjectLabelForParent(startParentId: string | null): string | null {
     let currentId = startParentId;
-    while (currentId) {
+    const visited = new Set<string>(); // ends the walk on a parent cycle
+    while (currentId && !visited.has(currentId)) {
+      visited.add(currentId);
       const row = this.db.prepare(
         'SELECT parent_id, metadata FROM entries WHERE id = ?',
       ).get(currentId) as { parent_id: string | null; metadata: string } | undefined;
@@ -2045,6 +2047,11 @@ ${zeroExchangeFilter}
     ).get(source.id, source.title, source.content, source.metadata, source.tags) as { value: string };
     this.db.prepare('UPDATE entries SET metadata = ? WHERE id = ?')
       .run(mergedMetadata, targetId);
+    // The source's children move below the target, so a target below the source first takes its place.
+    if (hasAncestor(this.db, targetId, sourceId)) {
+      this.db.prepare('UPDATE entries SET parent_id = ?, depth = ? WHERE id = ?')
+        .run(source.parent_id, source.depth, targetId);
+    }
 
     const rewrite = this.repointEntryReferencesSync(sourceId, targetId);
     const rewrittenTarget = this.db.prepare('SELECT metadata FROM entries WHERE id = ?')
@@ -2457,6 +2464,7 @@ ${zeroExchangeFilter}
     if (didPromote) {
       const retarget = this.retargetToTasksSection(id, existing.parent_id);
       if (retarget) {
+        assertNoParentCycle(this.db, id, retarget.parentId); // the Tasks section itself, or an entry above it
         updated.parent_id = retarget.parentId;
         updated.depth = retarget.depth;
       }
@@ -2543,6 +2551,8 @@ ${zeroExchangeFilter}
     let depth = 1;
     let parentId = options.parentId ?? null;
     if (parentId) {
+      // Orphans can wait below an id that does not exist yet, so an explicit id can close a cycle.
+      if (options.id) assertNoParentCycle(this.db, id, parentId);
       const parent = this.db.prepare('SELECT depth FROM entries WHERE id = ?').get(parentId) as
         { depth: number } | undefined;
       if (parent) depth = Math.min(parent.depth + 1, 5);
