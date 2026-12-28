@@ -7,9 +7,9 @@ description: Gives the everyday rules for TIM project memory - which section an 
 
 `<P>` is the project label, like `P0042`: the session-start text names it (`bound to TIM project …`),
 else it is `"project"` in the `.tim-project` file of the working directory; neither → ask the human
-(a new project: the tim-new-project skill). Once per session `tim_load_project({ label: "<P>" })`
-binds the session and returns the brief with rules and open work; call it before your first write
-if it has not run. Write each decision, bug, task and finished piece of work when it happens; nothing else saves it.
+(a new project: the tim-new-project skill). It also lists titles of rules, decisions, learnings and bugs: get the text
+with `tim_search` before you act on one. `tim_load_project({ label: "<P>" })` binds the session and returns the full brief;
+call it when the start text says ACTION or is missing, or to continue earlier work. Write each decision, bug, task and finished piece of work when it happens; nothing else saves it.
 
 ## Save
 

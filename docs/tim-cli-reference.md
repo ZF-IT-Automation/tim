@@ -234,8 +234,13 @@ tim resolve-project --cwd ~/projects/tim --format json
 tim resolve-project --cwd ~/projects/tim --format directive
 # 📍 TIM project marker detected (.tim-project in ...)
 # This session is bound to TIM project P9999.
-# ACTION: call tim_load_project(label="P9999") now...
+# ── Recorded in this project (titles only, newest first) ── ...
+# ACTION: call tim_load_project(label="P9999") once to bind this session...
 ```
+
+The start hooks (`tim hook claude-session-start`, `tim hook agent-session-start`) print the same text, but
+only offer `tim_load_project` where a turn-end hook binds the session. Content and limits:
+[Session-start hook budget](task-aware-briefing.md#session-start-hook-budget).
 
 ---
 

@@ -572,6 +572,93 @@ describe('tim hook claude-session-start', () => {
   });
 });
 
+describe('start text with a title index', () => {
+  let root: string;
+  let cwd: string;
+  let dbPath: string;
+
+  beforeEach(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'tim-start-index-'));
+    cwd = path.join(root, 'workspace');
+    dbPath = path.join(root, 'tim.db');
+    fs.mkdirSync(path.join(root, 'home'));
+    fs.mkdirSync(path.join(cwd, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(cwd, '.tim-project'), JSON.stringify({ version: 3, project: 'P0063' }));
+    const store = new TimStore(dbPath);
+    const project = await store.createProject('P0063', { content: 'Index hook project' });
+    const decisions = await store.write('Decisions', { parentId: project.id, metadata: { kind: 'section' } });
+    await store.write('Because of X', { title: 'Prices are stored in cents', parentId: decisions.id });
+    store.close();
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function run(args: string[], input = ''): string {
+    const result = spawnSync(process.execPath, [CLI, ...args], {
+      cwd,
+      input,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: path.join(root, 'home'), TIM_DB_PATH: dbPath, TIM_MARKER_MAX_ROOT: root },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout;
+  }
+
+  const hook = (sub: string, payload: Record<string, unknown>) => run(['hook', sub], JSON.stringify(payload));
+
+  it('every host envelope carries the titles and only an offer to load the brief', () => {
+    const texts = [
+      JSON.parse(hook('claude-session-start', { hook_event_name: 'SessionStart', session_id: 's', cwd }))
+        .hookSpecificOutput.additionalContext,
+      JSON.parse(hook('agent-session-start', { hook_event_name: 'SessionStart', session_id: 's', cwd }))
+        .hookSpecificOutput.additionalContext,
+      JSON.parse(hook('agent-session-start', { conversation_id: 'c-1', cwd })).additional_context,
+    ];
+    for (const text of texts) {
+      expect(text).toContain('Decisions (1):\n- Prices are stored in cents');
+      expect(text).toContain('Call tim_load_project(label="P0063") when');
+      expect(text).not.toContain('ACTION');
+    }
+  });
+
+  it('keeps the order to load where no turn-end hook would bind the session', () => {
+    const hermes = JSON.parse(hook('agent-session-start', { session_id: 's', cwd })).context;
+    const unknownHost = run(['resolve-project', '--cwd', cwd, '--format', 'directive']);
+    for (const text of [hermes, unknownHost]) {
+      expect(text).toContain('- Prices are stored in cents');
+      expect(text).toContain('ACTION: call tim_load_project(label="P0063") once to bind');
+    }
+  });
+
+  // One start plus one finished turn, no tool call: the session's project, if it was recorded.
+  async function recordedProject(session_id: string, dir: string): Promise<unknown> {
+    const transcript = path.join(root, 'transcript.jsonl');
+    fs.writeFileSync(transcript, [
+      { type: 'user', uuid: 'u1', message: { role: 'user', content: 'hello' } },
+      { type: 'assistant', uuid: 'a1', message: { role: 'assistant', content: 'hi' } },
+    ].map(l => JSON.stringify(l)).join('\n') + '\n');
+    hook('claude-stop', { session_id, transcript_path: transcript, cwd: dir });
+
+    const store = new TimStore(dbPath);
+    const session = await store.read(session_id, { includeChildren: false });
+    store.close();
+    return session?.metadata.kind === 'session' ? session.metadata.project_ref : undefined;
+  }
+
+  it('orders the load exactly when the Stop hook alone would not record and bind the session', async () => {
+    for (const dir of [cwd, path.join(cwd, 'nested')]) {
+      const session_id = `never-loaded-${path.basename(dir)}`;
+      const text = JSON.parse(hook('claude-session-start', { hook_event_name: 'SessionStart', session_id, cwd: dir }))
+        .hookSpecificOutput.additionalContext;
+      const project = await recordedProject(session_id, dir);
+      if (dir === cwd) expect(project).toBe('P0063');
+      expect(text.includes('ACTION: call tim_load_project')).toBe(project !== 'P0063');
+    }
+  });
+});
+
 // The briefing's source cascade ends at the batch summaries. Measured across 336
 // sessions in the live database: 45 have no rollup, 35 of those have no usable
 // checkpoint either, and for 13 of them the raw tail is empty too — every

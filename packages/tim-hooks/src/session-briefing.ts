@@ -26,6 +26,7 @@ import { entryDrift, interfacesDrift } from './entry-drift.js';
 import { loadBriefStalenessLines } from './brief-staleness.js';
 import { readSummarizerHealth, summarizerHealthLines } from './summarizer-health.js';
 import type { DirectiveBriefing } from './marker.js';
+import { collectTitleIndex, type TitleGroup } from './title-index.js';
 
 const CLOSED_TASK_STATUSES = new Set(['done', 'cancelled', 'closed', 'wontfix']);
 const MAX_OPEN_WORK_ITEMS = 12;
@@ -577,7 +578,7 @@ async function openWork(
  * `includePastWork` decides whether the previous session comes along. It is a
  * call parameter with one hard-coded value per caller, not a setting: the two
  * automatic callers in tim-cli pass `false`, so a fresh session starts with
- * structure and open work only, and `previewSessionStart` passes `true`, which
+ * the titles of what is recorded and open work only, and `previewSessionStart` passes `true`, which
  * is what the tim-continue skill renders on demand. Past work is retrieved by topic
  * now (`tim_resume_topic`), not injected by recency into every session that
  * happens to start in this directory.
@@ -620,6 +621,15 @@ export async function collectDirectiveBriefing(
     + recent.reduce((n, block) => n + block.length + 1, 0);
   const work = await openWork(store, projectLabel, Math.max(0, maxChars - spent)).catch(() => []);
 
+  let titleIndex: TitleGroup[] = [];
+  if (!includePastWork) {
+    try {
+      titleIndex = collectTitleIndex(store, projectLabel);
+    } catch {
+      // No index: the directive keeps its order to load the brief.
+    }
+  }
+
   const neighbours = await listRelatedProjects(store, projectLabel).catch(() => []);
   const relatedProjectLines = neighbours.map(formatRelatedProjectLine);
   const neighbourActivity = includePastWork && neighbours.length > 0
@@ -631,10 +641,12 @@ export async function collectDirectiveBriefing(
 
   if (!previous.summary && recent.length === 0 && work.length === 0
     && !previous.latestHandoffNote && staleBrief.length === 0
-    && relatedProjectLines.length === 0 && neighbourActivity.length === 0) {
+    && relatedProjectLines.length === 0 && neighbourActivity.length === 0
+    && titleIndex.length === 0) {
     return undefined;
   }
   return {
+    ...(titleIndex.length > 0 ? { titleIndex } : {}),
     ...(previous.label ? { previousSessionLabel: previous.label } : {}),
     ...(previous.summary ? { previousSessionSummary: previous.summary } : {}),
     ...(recent.length > 0 ? { recentExchanges: recent } : {}),
