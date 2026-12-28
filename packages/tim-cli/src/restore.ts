@@ -91,6 +91,66 @@ function runWalCheckpoint(dbPath: string): { ok: true } | { ok: false; error: st
   }
 }
 
+/**
+ * What is wrong with a database file, or null. Throws when the file cannot be
+ * read for any other reason (permissions, lock).
+ * A read-write handle removes the -wal/-shm files it made when it closes; the
+ * live database is opened read-only, so that closing does not checkpoint it.
+ */
+function findDamage(file: string, opts: { readonly: boolean }): string | null {
+  const Database = require('better-sqlite3');
+  let db: any;
+  try {
+    db = new Database(file, { readonly: opts.readonly, fileMustExist: true });
+    const result = String(db.pragma('quick_check(1)', { simple: true }));
+    return result === 'ok' ? null : result;
+  } catch (e: any) {
+    if (/^SQLITE_(CORRUPT|NOTADB)/.test(e?.code ?? '')) return e.message;
+    throw e;
+  } finally {
+    db?.close();
+  }
+}
+
+/**
+ * Copy the live database to `target`, including what is still only in its WAL,
+ * and verify the copy. Throws, with no copy left behind, when that fails.
+ * A damaged live database is the reason to run restore, so it does not block
+ * it: its files are kept byte for byte instead, and the damage is returned.
+ */
+async function writeSafetyCopy(dbPath: string, target: string): Promise<string | null> {
+  const Database = require('better-sqlite3');
+  const discard = (): void => {
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(target + suffix, { force: true });
+  };
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  try {
+    // Created here because the backup API ignores the mode of a private database.
+    fs.closeSync(fs.openSync(target, 'wx', fs.statSync(dbPath).mode & 0o777));
+    const live = new Database(dbPath, { readonly: true, fileMustExist: true });
+    try {
+      await live.backup(target);
+    } finally {
+      live.close();
+    }
+    const damage = findDamage(target, { readonly: false });
+    if (damage) throw new Error(`the copy is damaged: ${damage}`);
+    return null;
+  } catch (e: unknown) {
+    discard();
+    const liveDamage = findDamage(dbPath, { readonly: true });
+    if (!liveDamage) throw e;
+    try {
+      fs.copyFileSync(dbPath, target);
+      if (fs.existsSync(`${dbPath}-wal`)) fs.copyFileSync(`${dbPath}-wal`, `${target}-wal`);
+    } catch (copyError: unknown) {
+      discard();
+      throw copyError;
+    }
+    return liveDamage;
+  }
+}
+
 const STOP_SCRIPT_CANDIDATES = [
   path.resolve(__dirname, '..', '..', '..', 'scripts', 'tim-mcp-stop.sh'),
   '~/.hermes/scripts/tim-mcp-stop.sh',
@@ -270,6 +330,20 @@ export async function cmdRestore(args: string[]): Promise<void> {
     return;
   }
 
+  // A damaged snapshot must not cost a working database, nor stop the servers.
+  let sourceProblem: string | null;
+  try {
+    const damage = findDamage(source, { readonly: false });
+    sourceProblem = damage && `snapshot is damaged (${damage})`;
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : String(e);
+    sourceProblem = `cannot check the snapshot (${message}); SQLite needs it in a writable folder`;
+  }
+  if (sourceProblem) {
+    console.error(`restore: ${sourceProblem}: ${source}\nNothing was changed.`);
+    process.exit(1);
+  }
+
   let maintenance: ReturnType<typeof acquireMaintenanceLock> | null = null;
   const restartOnExit = (): void => {
     if (startScript) runScript(startScript);
@@ -299,6 +373,7 @@ export async function cmdRestore(args: string[]): Promise<void> {
     }
 
     // 2. Pre-restore safety copy (writers are stopped; statfs must succeed).
+    let safety = '(none: there was no live db)';
     if (fs.existsSync(dbPath)) {
       const liveBytes = fs.statSync(dbPath).size;
       const snapshotBytes = fs.statSync(source).size;
@@ -316,12 +391,18 @@ export async function cmdRestore(args: string[]): Promise<void> {
         console.log(
           `⚠ skipping pre-restore copy of live db (${liveBytes} bytes); not enough free space or live file is bloated relative to snapshot`,
         );
+        safety = '(none: skipped)';
       } else {
         try {
-          fs.copyFileSync(dbPath, preRestore);
-          console.log(`✓ pre-restore safety copy written: ${preRestore}`);
+          const damage = await writeSafetyCopy(dbPath, preRestore);
+          if (damage) {
+            console.log(`⚠ the live db is damaged (${damage}); its files were kept as they are: ${preRestore}`);
+          } else {
+            console.log(`✓ pre-restore safety copy written: ${preRestore}`);
+          }
+          safety = preRestore;
         } catch (e: any) {
-          console.error(`restore: cannot create safety copy: ${e.message}`);
+          console.error(`restore: cannot create safety copy: ${e.message}\nThe live db was not changed.`);
           restartOnExit();
           // process.exit() skips finally — lock self-heals via isMaintenanceActive().
           process.exit(1);
@@ -381,7 +462,7 @@ export async function cmdRestore(args: string[]): Promise<void> {
     console.log(`\n# Restore complete`);
     console.log(`  from:    ${source}`);
     console.log(`  to:      ${dbPath}`);
-    console.log(`  safety:  ${preRestore}`);
+    console.log(`  safety:  ${safety}`);
     console.log(`  size:    ${fs.statSync(dbPath).size} bytes`);
   } finally {
     maintenance?.release();
