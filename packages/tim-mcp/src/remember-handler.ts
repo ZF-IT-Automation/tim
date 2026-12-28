@@ -352,6 +352,7 @@ export async function handleTimRemember(
         query,
         topK: opts.topK * 4,
         searchType: 'fts',
+        ftsQueryMode: 'ranked',
       }),
     ),
   );

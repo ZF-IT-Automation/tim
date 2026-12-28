@@ -502,8 +502,8 @@ const TimResumeTopicSchema = z.object({
   topic: z.string().describe(
     'The topic as 8-16 single words: the user\'s own plus the ones a session summary would use. ' +
     'Summaries are written in ENGLISH, so give the words in English too (e.g. "Anmeldung login auth ' +
-    'sign-in token OAuth password"). Any word may match and the best sessions are kept, so extra words ' +
-    'hide nothing. One word that is an existing tag finds everything carrying it.',
+    'sign-in token OAuth password"). Any word may match; the best-ranked sessions are ' +
+    'shown. One word, or an existing tag, finds every session that carries it.',
   ),
   project: z.string().optional()
     .describe('Project label; defaults to the bound project, then to the .tim-project marker at cwd'),
@@ -1011,8 +1011,9 @@ export const TOOL_DEFS: Array<{
   {
     name: 'tim_preview_briefing',
     description:
-      'Show what a session start would say for a project, without starting one: the directive text a ' +
-      'start hook emits plus the delta/update/cadence briefing. Creates no session, writes no marker, ' +
+      'Show where a project stands without starting a session: the previous session, open work and the ' +
+      'delta/update/cadence briefing. The text of a start hook differs: it lists the titles of recorded ' +
+      'entries instead of the previous session. Creates no session, writes no marker, ' +
       'runs no configured hooks — use it to inspect a briefing, not to begin work.',
     schema: TimPreviewBriefingSchema,
     // The update check may stamp updateCheckLastAt into ~/.tim/config.json; the database is untouched.

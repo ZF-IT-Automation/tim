@@ -102,7 +102,8 @@ export function collectTitleIndex(store: TimStore, projectLabel: string): TitleG
 const INTRO = [
   '── Recorded in this project (titles only, newest first) ──',
   'This is an index of the recorded entries; the binding detail is in their text. '
-    + 'tim_search with a few words of a title returns the entry. "+N more" counts older titles not listed here; tim_search finds them too.',
+    + 'tim_search with a few words of a title returns the entry; an excerpt that ends in "…" is cut, tim_read({ id, include_body: true }) returns all of it. '
+    + '"+N more" counts older titles not listed here; tim_search finds them too.',
 ];
 
 /**
@@ -112,7 +113,9 @@ const INTRO = [
 export function renderTitleIndex(groups: TitleGroup[], maxBytes: number): string[] {
   if (groups.length === 0) return [];
   const bodies = groups.map(({ name, titles }) => {
-    const heading = `${name} (${titles.length}):`;
+    // A search limited to the bound project cannot find these.
+    const where = name === 'Global rules' ? `, in project ${GLOBAL_RULES_PROJECT}: search without root` : '';
+    const heading = `${name} (${titles.length}${where}):`;
     // "+N more" and the blank line are part of the group's cost.
     const fixed = byteLength(`\n\n${heading}\n+${titles.length} more`);
     return { heading, titles, fixed, lines: [] as string[] };

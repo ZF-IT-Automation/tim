@@ -517,6 +517,27 @@ describe('tim_resume_topic Jev relevance filter', () => {
     expect(loose.sessions.every(s => s.someWordsOnly)).toBe(true);
   });
 
+  it('says when a ranking leaves sessions out and when some still wait for a summary', async () => {
+    for (let i = 0; i < 9; i++) {
+      const summary = `Dev server port moved to 517${i}`;
+      await seedSession({ id: `s-${i}`, date: `2026-06-0${i + 1}T10:00:00.000Z`, tag: '#css', summary, rollup: summary });
+    }
+    const ranked = await collectTopicResume(store, 'P0084', 'server Anmeldung login');
+    expect(ranked.sessions).toHaveLength(6);
+    expect(formatTopicResume(ranked)).toContain('3 more sessions share some of the words.');
+    expect(formatTopicResume(ranked)).toContain('── Newest of these sessions: ');
+    // One word every session carries is a certain hit: whole history, nothing left out.
+    const whole = await collectTopicResume(store, 'P0084', 'server');
+    expect(whole.sessions).toHaveLength(9);
+    expect(formatTopicResume(whole)).not.toMatch(/share some of the words|still wait/);
+
+    await store.update('s-3', {
+      metadata: { summary_failure: { at: '2026-06-04T10:00:00.000Z', error: 'x', resumeAfter: 0 } },
+    });
+    expect(formatTopicResume(await collectTopicResume(store, 'P0084', 'frobnicator')))
+      .toMatch(/none mentions it\. 1 session of P0084 still waits for a summary/);
+  });
+
   it('judges at most 48 widened sessions, newest first, in one parallel round', async () => {
     for (let i = 0; i < 50; i++) {
       const d = String(i + 1).padStart(2, '0');

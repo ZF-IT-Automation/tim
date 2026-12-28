@@ -1,6 +1,6 @@
 import type { TimStore } from 'tim-store';
 import type { Entry } from 'tim-core';
-import { resolveSearchAsOf } from 'tim-store';
+import { KIND_EXCHANGE, resolveSearchAsOf } from 'tim-store';
 import { buildBoundedSearchResponse, clampSearchRequest } from './search-response.js';
 
 export interface TimSearchToolArgs {
@@ -41,7 +41,7 @@ export async function executeTimSearch(
     }
     results = await store.searchByTag(tag!, topK, root, { type, status, asOf: parsed.asOf });
   } else {
-    results = await store.search({
+    const find = (kinds: { excludeKinds?: string[]; includeKinds?: string[] }) => store.search({
       query,
       ftsQueryMode: 'ranked',
       topK,
@@ -51,7 +51,16 @@ export async function executeTimSearch(
       status,
       asOf: parsed.asOf,
       includeCommits,
+      ...kinds,
     });
+    // Recorded turns are short and repeat a subject's words, so bm25 puts them above the
+    // decision they talk about: six turns pushed it off the page. They come last, in the
+    // places the entries leave, but at least a fifth so that a turn stays findable.
+    const entries = await find({ excludeKinds: [KIND_EXCHANGE] });
+    // The filter: a project the query names is put on top of either list.
+    const turns = (await find({ includeKinds: [KIND_EXCHANGE] })).filter(e => e.metadata.kind === KIND_EXCHANGE);
+    const kept = entries.slice(0, topK - Math.min(turns.length, Math.floor(topK / 5)));
+    results = [...kept, ...turns].slice(0, topK);
   }
 
   const response = {

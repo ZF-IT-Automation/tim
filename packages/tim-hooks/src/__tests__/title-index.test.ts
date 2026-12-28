@@ -120,7 +120,7 @@ describe('title index of the start text', () => {
     });
     const text = await start();
     expect(text).toContain('\nRules (2):\n');
-    expect(text).toContain('\nGlobal rules (1):\n');
+    expect(text).toContain('\nGlobal rules (1, in project P0000: search without root):\n');
     expect(text).not.toContain('[superseded 2026');
   });
 

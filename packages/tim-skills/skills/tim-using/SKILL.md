@@ -8,7 +8,7 @@ description: Gives the everyday rules for TIM project memory - which section an 
 `<P>` is the project label, like `P0042`: the session-start text names it (`bound to TIM project …`),
 else it is `"project"` in the `.tim-project` file of the working directory; neither → ask the human
 (a new project: the tim-new-project skill). It also lists titles of rules, decisions, learnings and bugs: get the text
-with `tim_search` before you act on one. `tim_load_project({ label: "<P>" })` binds the session and returns the full brief;
+with `tim_search` before you act on one (global rules: without `root`; an excerpt ending in `…` is cut: `tim_read({ id: "<id>", include_body: true })`). `tim_load_project({ label: "<P>" })` binds the session and returns the full brief;
 call it when the start text says ACTION or is missing, or to continue earlier work. Write each decision, bug, task and finished piece of work when it happens; nothing else saves it.
 
 ## Save
@@ -66,8 +66,8 @@ judge them by their text. Without `root` it covers all projects. No fitting hit 
 Still nothing → ask the human and say what you searched.
 
 `tim_remember({ query: "…" })` is listed only after the human sets `"mcp": { "tools": "all" }` in `~/.tim/config.json`
-or env `TIM_MCP_TOOLS=all` and reconnects the TIM MCP server. It runs a stricter word search over all projects
-(every word has to match) and has a model rank the hits by meaning, for one model call. Unranked when `fallback_used` in the result is not `"none"`.
+or env `TIM_MCP_TOOLS=all` and reconnects the TIM MCP server. It runs the word search over all projects
+and has a model rank the hits by meaning, for one model call. Unranked when `fallback_used` in the result is not `"none"`.
 
 ## A recorded decision changes
 

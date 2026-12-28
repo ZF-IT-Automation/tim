@@ -580,16 +580,26 @@ async function previousFailure(sessionId: string): Promise<SummaryFailure | null
 
 /** Leave the outcome on the session: doctor reports it and the next spawn backs off. */
 async function noteRunOutcome(sessionId: string, error: string | null, resumeAfter: number, at?: string): Promise<void> {
-  let store: TimStore | null = null;
-  try {
-    store = new TimStore(resolveDbPath());
-    const resolved = store.resolveSessionAlias(sessionId);
-    if (error === null) await clearSummaryFailure(store, resolved);
-    else await recordSummaryFailure(store, resolved, error, resumeAfter, at);
-  } catch {
-    /* best effort: the log has the failure too */
-  } finally {
-    store?.close();
+  // The sweep starts several summarizers at once, and the busy timeout does not cover every
+  // lock. A mark that stays by mistake reports a working chain as failing.
+  for (let attempt = 1; ; attempt++) {
+    let store: TimStore | null = null;
+    try {
+      store = new TimStore(resolveDbPath());
+      const resolved = store.resolveSessionAlias(sessionId);
+      if (error === null) await clearSummaryFailure(store, resolved);
+      else await recordSummaryFailure(store, resolved, error, resumeAfter, at);
+      return;
+    } catch (err) {
+      const busy = (err as { code?: string }).code?.startsWith('SQLITE_BUSY');
+      if (!busy || attempt === 5) {
+        appendSummarizerLog(`outcome not noted session=${sessionId}: ${(err as Error).message}`);
+        return;
+      }
+    } finally {
+      store?.close();
+    }
+    await new Promise(resolve => setTimeout(resolve, 200 * attempt));
   }
 }
 

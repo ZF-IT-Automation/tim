@@ -101,6 +101,10 @@ export interface TopicResume {
    * is certain) — the only one whose note and turns are shown.
    */
   newest?: { sessionId: string; date: string; handoffNote?: string; rawTurns: string[] };
+  /** Sessions that share some words but ranked too low to show; 0 beside certain hits. */
+  rankedLeftOut: number;
+  /** Sessions of the project without a summary because the summarizer failed: this view cannot find them. */
+  waitingForSummary: number;
   /** Total entries matched, including the kinds this view does not render. */
   otherHits: number;
   /** `Interfaces: <id> (<name>)` for each neighbour whose sessions or work are shown. */
@@ -243,7 +247,7 @@ function jevJudgementText(rec: SessionCandidate): string {
  * Union the sessions that match any topic word into `candidates`: the ones Jev
  * keeps, or the best-ranked few when no Jev answer came at all. Sessions already
  * found by the tag or AND path are not sent and are not touched. A null chunk
- * beside an answered one is dropped whole.
+ * beside an answered one is dropped whole. Returns how many were left out by rank.
  */
 async function mergeWidenedSessions(
   store: TimStore,
@@ -251,7 +255,7 @@ async function mergeWidenedSessions(
   topic: string,
   words: string,
   candidates: Map<string, SessionCandidate>,
-): Promise<void> {
+): Promise<number> {
   const widenedHits = await store.searchFts(words, WIDEN_LIMIT, {
     project: projectLabel,
     ftsQueryMode: 'ranked',
@@ -263,11 +267,12 @@ async function mergeWidenedSessions(
   for (const hit of widenedHits) await absorbHit(store, byRank, hit);
   const best = [...byRank].slice(0, MAX_RANKED_SESSIONS);
   for (const id of candidates.keys()) byRank.delete(id);
-  if (byRank.size === 0) return;
-  if (resolveJevApiKey() && await mergeJevKept(topic, byRank, candidates)) return;
+  if (byRank.size === 0) return 0;
+  if (resolveJevApiKey() && await mergeJevKept(topic, byRank, candidates)) return 0;
   for (const [id, rec] of best) {
     if (!candidates.has(id)) candidates.set(id, { ...rec, absorbed: 0, someWordsOnly: true });
   }
+  return [...byRank.keys()].filter(id => !candidates.has(id)).length;
 }
 
 /** False when Jev answered nothing, so the caller can fall back to the ranking. */
@@ -311,7 +316,7 @@ async function gatherTopicForProject(
   topic: string,
   needle: string,
   words: string,
-): Promise<{ candidates: Map<string, SessionCandidate>; hits: Entry[] }> {
+): Promise<{ candidates: Map<string, SessionCandidate>; hits: Entry[]; leftOut: number }> {
   // The generic tokens go: `session` alone would rank every summary.
   const rankedWords = orTopicTerms(topic).join(' ');
   const [tagged, matched, ranked] = await Promise.all([
@@ -330,8 +335,8 @@ async function gatherTopicForProject(
   const hits = [...new Map([...tagged, ...matched, ...ranked].map(e => [e.id, e])).values()];
   const candidates = new Map<string, SessionCandidate>();
   for (const hit of hits) await absorbHit(store, candidates, hit);
-  await mergeWidenedSessions(store, projectLabel, topic, rankedWords, candidates);
-  return { candidates, hits };
+  const leftOut = await mergeWidenedSessions(store, projectLabel, topic, rankedWords, candidates);
+  return { candidates, hits, leftOut };
 }
 
 async function projectDisplayTag(store: TimStore, projectLabel: string): Promise<string> {
@@ -477,8 +482,26 @@ export async function collectTopicResume(
     matchedEntries,
     work,
     newest,
+    rankedLeftOut: certain > 0 ? 0 : gatheredByLabel.reduce((n, g) => n + g.leftOut, 0),
+    waitingForSummary: countWaitingSessions(store, projectLabel),
     otherHits: hits.length,
   };
+}
+
+/** Sessions the summarizer failed on, by the mark it leaves (tim-store summary-failure.ts). */
+function countWaitingSessions(store: TimStore, projectLabel: string): number {
+  return (store.getDb().prepare(`
+    SELECT COUNT(*) AS n FROM entries
+    WHERE json_extract(metadata, '$.kind') = 'session' AND json_extract(metadata, '$.project_ref') = ?
+      AND json_type(metadata, '$.summary_failure') = 'object' AND tombstoned_at IS NULL
+  `).get(projectLabel) as { n: number }).n;
+}
+
+function waitingLine(r: TopicResume): string {
+  if (r.waitingForSummary === 0) return '';
+  const n = r.waitingForSummary;
+  return `${n} ${n === 1 ? 'session' : 'sessions'} of ${r.projectLabel} still ${n === 1 ? 'waits' : 'wait'} for a summary ` +
+    `(the summarizer failed, see tim_doctor) and cannot show up here; tim_search also finds their turns.`;
 }
 
 export function formatTopicResume(r: TopicResume): string {
@@ -486,11 +509,13 @@ export function formatTopicResume(r: TopicResume): string {
     // This view renders session history and open work. Saying "nothing" when
     // the topic does exist on other kinds of entry would send the reader looking
     // for different words instead of a different tool.
-    return r.otherHits > 0
+    const waiting = waitingLine(r);
+    const answer = r.otherHits > 0
       ? `No session summaries and no open work on "${r.topic}" in ${r.projectLabel} — ` +
         `but ${r.otherHits} other ${r.otherHits === 1 ? 'entry matches' : 'entries match'}. ` +
         `Use tim_search with query=${r.topic} to see them.`
       : `Nothing on "${r.topic}" in ${r.projectLabel} — no entry carries ${r.tag} and none mentions it.`;
+    return waiting ? `${answer} ${waiting}` : answer;
   }
 
   const out: string[] = [`## Topic "${r.topic}" — ${r.projectLabel}`];
@@ -520,6 +545,16 @@ export function formatTopicResume(r: TopicResume): string {
     }
   }
 
+  if (r.rankedLeftOut > 0) {
+    // Without a certain hit the list is a ranking, not a history: say so, and how to get one.
+    out.push(
+      `${r.rankedLeftOut} more ${r.rankedLeftOut === 1 ? 'session shares' : 'sessions share'} some of the words. ` +
+      `For the whole history of a subject, call again with its one main word or tag.`,
+    );
+  }
+  const waiting = waitingLine(r);
+  if (waiting) out.push(waiting);
+
   if (r.work.length > 0) {
     out.push('', `── Tasks, bugs and ideas on this topic (${r.work.length}) ──`);
     for (const w of r.work) {
@@ -537,7 +572,8 @@ export function formatTopicResume(r: TopicResume): string {
 
   if (r.newest) {
     const when = r.newest.date.slice(0, 16).replace('T', ' ');
-    out.push('', `── Newest session on this topic: ${r.newest.sessionId} (${when}) ──`);
+    const guess = r.sessions.length > 0 && r.sessions.every(s => s.someWordsOnly);
+    out.push('', `── Newest ${guess ? 'of these sessions' : 'session on this topic'}: ${r.newest.sessionId} (${when}) ──`);
     // A missing note is information; a foreign one is a false statement about the
     // current state of the work. So this says so instead of reaching backwards.
     out.push(

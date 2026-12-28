@@ -30,6 +30,20 @@ describe('tool searches match any word', () => {
     expect(await search('title:SQLite cache')).toEqual([]);
   });
 
+  it('tim_search: turns that repeat the words never push the entry off the page', async () => {
+    const parent = (await store.searchFts('cron', 1, { project: 'P0085' }))[0]!.parentId!;
+    for (let i = 0; i < 15; i++) {
+      await store.write(`Cron cache corrupted? ${i}`, { parentId: parent, metadata: { kind: 'exchange', role: 'user' } });
+    }
+    const hits = await search('cache corrupted cron');
+    expect(hits[0]).toBe(NOTE);
+    expect(hits).toHaveLength(10);
+    // A turn stays findable, also when entries could fill the page.
+    expect(await search('unrelated corrupted')).toHaveLength(10);
+    expect((await search('unrelated corrupted')).filter(t => t.startsWith('Cron cache'))).toHaveLength(2);
+    expect((await searchTaskBriefingExtras(store, 'P0085', 'cache corrupted cron')).map(e => e.title)).toEqual([NOTE]);
+  });
+
   it('tim_load_project({query}): a sentence gets task context, also in the older modes that allow it', async () => {
     const query = 'Add a disk cache for the exchange rate lookup used by cron jobs';
     const titles = async (mode?: 'literal' | 'or-terms') =>

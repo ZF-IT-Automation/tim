@@ -40,7 +40,7 @@ The server lists 12 tools (a host may prefix the names): `tim_read`, `tim_write`
   file the command wrote (`mcp.installed` in its output) and let the human check the host's MCP server list.
 
 ## No briefing at session start
-Print what the start hook prints: `tim resolve-project --cwd "<session directory>" --walk-up --format directive`
+Print what the start hook prints, up to the last paragraph, which a hook may word as an offer instead of `ACTION:`: `tim resolve-project --cwd "<session directory>" --walk-up --format directive`
 - `TIM project marker detected … This session is bound to TIM project <P> — <name>.` → TIM can brief this
   directory, so the hook did not run. `Agent hooks:` in `tim doctor` shows `✗` or `⚠`, or is absent →
   `tim setup-agent --host <host>`, until it shows `✓ N TIM hook(s) can start`. OpenCode and Gemini CLI get

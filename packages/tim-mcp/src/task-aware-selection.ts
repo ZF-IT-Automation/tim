@@ -1,6 +1,6 @@
 import type { Entry, SearchOptions } from 'tim-core';
 import type { TimStore } from 'tim-store';
-import { CHARS_PER_TOKEN } from 'tim-store';
+import { CHARS_PER_TOKEN, KIND_EXCHANGE } from 'tim-store';
 import {
   boundRenderedText,
   chargePartialTokens,
@@ -410,6 +410,7 @@ export async function searchTaskBriefingExtras(
     topK,
     searchType: 'fts',
     ftsQueryMode,
+    excludeKinds: [KIND_EXCHANGE], // an earlier prompt in similar words is no context
   });
   return hits.filter(e => e.metadata.kind !== 'project');
 }

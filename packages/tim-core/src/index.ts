@@ -159,6 +159,8 @@ export interface SearchOptions {
    *  (post-filtering starves real hits).
    *  Commit entries are already omitted; this list is unioned with that default. */
   excludeKinds?: string[];
+  /** Only these metadata.kind values, in SQL before the limit. */
+  includeKinds?: string[];
   /**
    * Include git commit entries (metadata.kind "commit"). Omitted by default —
    * they are recorded for last-activity, and git log already has the same text.

@@ -2933,6 +2933,7 @@ ${zeroExchangeFilter}
         status: options.status,
         ftsQueryMode: options.ftsQueryMode,
         excludeKinds: options.excludeKinds,
+        includeKinds: options.includeKinds,
         includeCommits: options.includeCommits,
         confidenceAbove: options.confidenceAbove,
         visibilityMask: options.visibilityMask,

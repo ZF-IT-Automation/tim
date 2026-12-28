@@ -49,14 +49,14 @@ label, also from a parent directory). Still none → ask the human which project
 2. Call `tim_resume_topic({ topic: "<those words>", project: "P0001" })`.
 3. Read the result:
    - `── Sessions on this topic (N, oldest first) ──`: one summary per session,
-     in time order. Marked `matches only some of the words`: leave out if off the subject.
-     `Newest N of M matching sessions; earlier ones exist.` → say the topic began
+     in time order. Marked `matches only some of the words`: leave out if off the subject. `Newest N of M matching sessions; earlier ones exist.` → say the topic began
      earlier than shown; repeat with `limit` (up to 50) only when that matters.
+     `N more sessions share some of the words` → a ranking, not the whole history: for that, call again with the one main word.
    - `── Tasks, bugs and ideas on this topic (N) ──`: `[done]` and `[cancelled]`
      are closed, any other status is open, a line without `[…]` is an idea.
      Bugs are missing from it; get the open ones with
      `tim_search({ query: "<those words>", root: "P0001", type: "bug", status: "open" })`.
-   - `── Newest session on this topic: <id> (<date>) ──`: `Handoff note:` is
+   - `── Newest session on this topic: <id> (<date>) ──`, or `Newest of these sessions`: `Handoff note:` is
      that session's next step. The session may be old or only touch the topic,
      so give its date and check the note against the session's summary above.
      `No handoff note — …` → report that none was written.
