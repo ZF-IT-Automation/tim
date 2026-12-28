@@ -142,9 +142,9 @@ tim_write({
   "metadata":{"type":"decision"}
 })
 
-tim_search({"query":"SQLite","root":"P0001"})
+tim_search({"query":"SQLite database storage choice","root":"P0001"})
 tim_read({"id":"<entry-id>","include_body":true})
-tim_resume_topic({"topic":"storage decisions","project":"P0001"})
+tim_resume_topic({"topic":"storage database SQLite schema migration backup","project":"P0001"})
 tim_guard({"action":"migrate the database","project":"P0001"})
 ```
 
@@ -204,7 +204,7 @@ TIM runs fully without it. With a key for [Jev](https://openrouter.ai/typesafe/j
 (TypeSafe's decision model, via OpenRouter, fractions of a cent per call), four
 places add a fast relevance judgement on top of what they already do, and a fifth is opt-in:
 
-- `tim_resume_topic` also finds sessions that describe the topic in other words.
+- `tim_resume_topic` checks sessions that share only some words with the topic, instead of keeping the six best-ranked.
 - The summarizer skips the LLM call for trivial one- or two-exchange sessions.
 - `tim_find_duplicates` queues only pairs Jev confirms as the same fact.
 - `tim_show` with `with: "looks-done"` suggests open tasks the evidence says are done.

@@ -20,6 +20,7 @@ import {
   resolveEntrySearchStatus,
   resolveBugStatusFromMetadata,
   entrySearchStatusSql,
+  PROMPT_STOP_WORDS,
   extractPromptTerms,
 } from 'tim-core';
 import { matchActionVerbs } from './action-verbs.js';
@@ -103,7 +104,7 @@ const MACHINE_STAMPED_TAGS = new Set([COMMIT_TAG, '#commits']);
  * Tokens with no alphanumeric content are dropped (a fully-punctuation
  * quoted string would match nothing or error).
  */
-export type FtsQueryMode = 'literal' | 'or-terms';
+export type FtsQueryMode = 'literal' | 'or-terms' | 'ranked';
 
 /** Failure knowledge for searchFailures: metadata.kind or .type, or the same word as a tag. */
 const FAILURE_KINDS = ['error', 'learning', 'lesson'];
@@ -112,7 +113,8 @@ const FAILURE_TAGS = FAILURE_KINDS.map(k => `#${k}`);
 const FTS_REAL_COLUMNS = new Set(['title', 'content', 'tags']);
 
 function quoteFtsTerm(term: string): string | null {
-  const cleaned = term.replace(/"/g, ' ').trim();
+  // A NUL would end the MATCH string early and leave the quote open.
+  const cleaned = term.replace(/["\0]/g, ' ').trim();
   if (!/[0-9A-Za-zÀ-￿]/.test(cleaned)) return null;
   return `"${cleaned}"`;
 }
@@ -152,7 +154,8 @@ function sanitizeFtsLiteralQuery(query: string): string {
     // Uppercase AND is the only FTS5 boolean operator promoted from user input.
     // OR/NOT/NEAR stay quoted literals; lowercase and/or remain safe literals.
     if (raw === 'AND') {
-      out.push('AND');
+      // Without a left operand it is an FTS5 syntax error, not a search.
+      if (out.length > 0 && out[out.length - 1] !== 'AND') out.push('AND');
       continue;
     }
     const m = raw.match(/^([A-Za-z_][A-Za-z0-9_]*):(.+)$/);
@@ -171,7 +174,79 @@ function sanitizeFtsLiteralQuery(query: string): string {
     const q = quoteFtsTerm(raw);
     if (q) out.push(q);
   }
+  if (out[out.length - 1] === 'AND') out.pop();
   return out.join(' ');
+}
+
+/** `"phrase"` or a bare word, either behind a column name; `$` closes a phrase the user left open. */
+const RANKED_TOKEN = /(?:(title|content|tags):)?"((?:\\.|[^"\\])*)(?:"(\*?)|$)|(\S+)/gi;
+/** Two-letter words PROMPT_STOP_WORDS leaves out (it only sees longer ones). Upper case is kept: IT, US. */
+const SHORT_STOP_WORDS = new Set(
+  ('a i an as at be by do he if in is it me my no of on or so to up us we ' +
+   'ab am an da du er es im ja ob um zu').split(' '),
+);
+/** A pasted page is not a query: each alternative costs a pass over its matches. */
+const MAX_RANKED_TERMS = 64;
+
+function isStopWord(word: string): boolean {
+  if (word.length > 30) return false;
+  const bare = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  return PROMPT_STOP_WORDS.has(bare.toLowerCase())
+    || SHORT_STOP_WORDS.has(bare.slice(0, 1).toLowerCase() + bare.slice(1));
+}
+
+/**
+ * What the tools search with: words are alternatives and bm25 puts the entries that match
+ * more and rarer words first, so one word a note lacks no longer hides it.
+ * Uppercase AND / OR are operators (AND binds tighter), `word*` is a prefix, and a column
+ * term (`title:x`) must match unless an OR stands next to it. Everything else is a literal.
+ */
+function sanitizeFtsRankedQuery(query: string): string {
+  type Term = { fts: string; column: boolean; op: '' | 'AND' | 'OR'; stop: boolean };
+  const terms: Term[] = [];
+  let op: Term['op'] = '';
+  const add = (text: string, column = '', prefix = false, stop = false): void => {
+    // Letters and digits are what the index holds; a dash alone would be a phrase that matches nothing.
+    const q = /[\p{L}\p{N}]/u.test(text) ? quoteFtsTerm(text) : null;
+    if (!q) return;
+    terms.push({ fts: `${column && `${column}:`}${q}${prefix ? '*' : ''}`, column: column !== '', op, stop });
+    op = '';
+  };
+  const addWord = (word: string, column = ''): void => {
+    const star = word.search(/(?<=[\p{L}\p{N}])\*[^\p{L}\p{N}]*$/u);
+    if (star > 0) add(word.slice(0, star), column, true);
+    else add(word, column, false, !column && isStopWord(word));
+  };
+  for (const [, phraseColumn, phrase, star, raw] of query.matchAll(RANKED_TOKEN)) {
+    if (raw === undefined) {
+      add(phrase, phraseColumn?.toLowerCase(), star === '*');
+    } else if (raw === 'AND' || raw === 'OR') {
+      if (terms.length > 0) op = raw;
+    } else {
+      const m = raw.match(/^([A-Za-z_][A-Za-z0-9_]*):(.+)$/);
+      if (m && FTS_REAL_COLUMNS.has(m[1].toLowerCase())) addWord(m[2], m[1].toLowerCase());
+      else for (const word of m ? [m[1], m[2]] : [raw]) addWord(word);
+    }
+  }
+
+  const must: string[] = [];
+  const any: string[] = [];
+  const hasContent = terms.some(t => !t.stop);
+  terms.forEach((t, i) => {
+    const next = terms[i + 1]?.op;
+    if (t.column && t.op !== 'OR' && next !== 'OR') {
+      must.push(t.fts);
+      // `a AND title:x AND b`: a and b are still joined once title:x is hoisted out.
+      if (next === 'AND' && t.op !== 'AND') Object.assign(terms[i + 1], { op: '', stop: false });
+    } else if (t.op === 'AND' && any.length > 0) {
+      any[any.length - 1] += ` AND ${t.fts}`;
+    } else if (!(t.stop && hasContent && !t.op && !next) && (next === 'AND' || !any.includes(t.fts))) {
+      any.push(t.fts);
+    }
+  });
+  const ranked = any.slice(0, MAX_RANKED_TERMS).join(' OR ');
+  if (ranked) must.push(must.length > 0 ? `(${ranked})` : ranked);
+  return must.join(' AND ');
 }
 
 /**
@@ -203,7 +278,8 @@ function sanitizeFtsOrTermsQuery(query: string): string {
     const q = quoteFtsTerm(cleaned);
     if (q) terms.push(q);
   }
-  if (terms.length === 0) return sanitizeFtsLiteralQuery(query);
+  // A plain sentence has no quoted terms; requiring all its words would find nothing.
+  if (terms.length === 0) return sanitizeFtsRankedQuery(query);
   return terms.join(' OR ');
 }
 
@@ -211,10 +287,13 @@ function sanitizeFtsOrTermsQuery(query: string): string {
  * Sanitize a query string into a safe FTS5 MATCH expression.
  * `literal` quotes every user token; unquoted uppercase AND becomes an FTS5
  * intersection operator; lowercase and/or/not/near stay literal. Double-quoted
- * phrases are preserved. `or-terms` is for generated prompt recall OR-chains.
+ * phrases are preserved. It requires every word: right where "no hit" is an answer
+ * (duplicate check, `with` filters), wrong for a question. `ranked` is for those.
+ * `or-terms` is for generated prompt recall OR-chains.
  */
 export function sanitizeFtsQuery(query: string, mode: FtsQueryMode = 'literal'): string {
   if (!query) return '';
+  if (mode === 'ranked') return sanitizeFtsRankedQuery(query);
   return mode === 'or-terms' ? sanitizeFtsOrTermsQuery(query) : sanitizeFtsLiteralQuery(query);
 }
 
@@ -3114,7 +3193,7 @@ ${zeroExchangeFilter}
       .replace(/\bv\d+\b/gi, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    const candidates = await this.searchFts(ftsQuery || title, 25);
+    const candidates = await this.searchFts(ftsQuery || title, 25, { ftsQueryMode: 'literal' });
     const hits: Array<{ id: string; title: string; similarity: number }> = [];
     for (const c of candidates) {
       if (opts.projectLabel && this.getProjectLabel(c.id) !== opts.projectLabel) continue;
@@ -3155,6 +3234,7 @@ ${zeroExchangeFilter}
     const matches = new Map<string, { entry: Entry; keys: Set<string> }>();
     for (const term of terms) {
       const hits = await this.searchFts(term, 50, {
+        ftsQueryMode: 'literal',
         includeKinds: FAILURE_KINDS,
         includeTypes: FAILURE_KINDS,
         includeTags: FAILURE_TAGS,

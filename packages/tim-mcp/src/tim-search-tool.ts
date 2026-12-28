@@ -43,6 +43,7 @@ export async function executeTimSearch(
   } else {
     results = await store.search({
       query,
+      ftsQueryMode: 'ranked',
       topK,
       project: root,
       type,

@@ -30,7 +30,7 @@ the learning. Not a learning:
 ## 2. Look for the same learning
 
 One failure, one entry. Search all projects with two words of the command as it is typed:
-`tim_search({ query: "npm publish", type: "learning" })`. A result about this failure → add to it with
+`tim_search({ query: "npm AND publish", type: "learning" })`. A result about this failure → add to it with
 `tim_update({ id: "<id>", append: "2026-12-21 again: <what was different>" })`, then go to step 4.
 
 ## 3. Write it

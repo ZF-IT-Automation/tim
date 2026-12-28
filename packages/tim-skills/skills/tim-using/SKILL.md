@@ -54,20 +54,20 @@ Pass one of these to `tim_update({ id: "<id>", … })`:
 
 - by id: `tim_read({ id: "<id>", include_body: true })`; a whole section: `tim_read({ project: "<P>", section: "Decisions" })`
 - open tasks: `tim_show({ what: "tasks", root: "<P>", with: "open" })`; open bugs, ideas: `what: "bugs"`, `what: "ideas"`
-- a subject, by word or by tag: `tim_search({ query: "cache", root: "<P>" })`, `tim_search({ tag: "#cache", root: "<P>" })`
+- a subject, by words or by tag: `tim_search({ query: "cache stale TTL", root: "<P>" })`, `tim_search({ tag: "#cache", root: "<P>" })`
 - recorded failures before a risky step (deploy, migration, bulk delete): `tim_show({ what: "learnings",
   root: "all", with: "<word for the step>" })`, then `what: "errors"`; an empty list means nothing recorded, not safe
 - what earlier sessions did on a subject: the tim-continue skill
 
-`tim_search` matches whole words and needs every word of the query: `caching` misses an entry that
-says `cache`, and `*` or `OR` widen nothing. Without `root` it covers all projects. Zero hits → one
-word, then its other forms (`cache`, `cached`), then the tag, then the section read. Still nothing
-→ ask the human and say what you searched.
+`tim_search` takes any word and ranks entries matching more and rarer words first: put 8-16 words into one query, the
+terms the entry would use, synonyms, English and the human's language. Words match whole; `cach*` covers `cache` and
+`caching`. To narrow: `"exact phrase"`, `word1 AND word2`, `title:word`, `tags:word`. Late hits may share one word only:
+judge them by their text. Without `root` it covers all projects. No fitting hit → other words once, then the section read.
+Still nothing → ask the human and say what you searched.
 
 `tim_remember({ query: "…" })` is listed only after the human sets `"mcp": { "tools": "all" }` in `~/.tim/config.json`
-or env `TIM_MCP_TOOLS=all` and reconnects the TIM MCP server. It runs the word search over all projects (`caching`
-still misses `cache`) and has a model rank the hits by meaning: costs a model call, worth it when one word returns
-more hits than you can read. Unranked when `fallback_used` in the result is not `"none"`.
+or env `TIM_MCP_TOOLS=all` and reconnects the TIM MCP server. It runs a stricter word search over all projects
+(every word has to match) and has a model rank the hits by meaning, for one model call. Unranked when `fallback_used` in the result is not `"none"`.
 
 ## A recorded decision changes
 

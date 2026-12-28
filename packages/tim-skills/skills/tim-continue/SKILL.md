@@ -43,30 +43,30 @@ label, also from a parent directory). Still none → ask the human which project
 
 ## B. One topic
 
-1. Reduce the request to the one to three words that name the subject:
-   "was hatten wir zum Thema sync?" → `sync`. Every word has to occur in a
-   match, so filler ("Thema", "the … thing") finds nothing. No tag needed.
-2. Call `tim_resume_topic({ topic: "sync", project: "P0001" })`.
+1. Turn the request into 8-16 single words: the human's own plus the ones a session summary would
+   use. Summaries are in English, so translate: "was hatten wir zu Anmeldung?" → `Anmeldung login
+   auth authentication sign-in token OAuth password`. Any word may match, the best sessions are kept.
+2. Call `tim_resume_topic({ topic: "<those words>", project: "P0001" })`.
 3. Read the result:
    - `── Sessions on this topic (N, oldest first) ──`: one summary per session,
-     in time order. `Newest N of M matching sessions; earlier ones exist.` →
-     say the topic began earlier than shown; repeat with `limit` (up to 50)
-     only when the older part matters.
+     in time order. Some share one word only: leave out what is off the subject.
+     `Newest N of M matching sessions; earlier ones exist.` → say the topic began
+     earlier than shown; repeat with `limit` (up to 50) only when that matters.
    - `── Tasks, bugs and ideas on this topic (N) ──`: `[done]` and `[cancelled]`
      are closed, any other status is open, a line without `[…]` is an idea.
      Bugs are missing from it; get the open ones with
-     `tim_search({ query: "sync", root: "P0001", type: "bug", status: "open" })`.
+     `tim_search({ query: "<those words>", root: "P0001", type: "bug", status: "open" })`.
    - `── Newest session on this topic: <id> (<date>) ──`: `Handoff note:` is
      that session's next step. The session may be old or only touch the topic,
      so give its date and check the note against the session's summary above.
      `No handoff note — …` → report that none was written.
      `── Its turns since the last summary ──`: raw turns as in A.
    - `[Project name]` before a line: it comes from that project, a related one included.
-   - Last line `N further entries match "sync" …`: bugs, notes, checkpoints and
+   - Last line `N further entries match "…" …`: bugs, notes, checkpoints and
      commits. Say that more is recorded; run the search it names only on request.
-   - `Nothing on "sync" …`: the words missed. Retry once with fewer or other
-     words for the subject. Still nothing, or `No session summaries and no open
-     work on "sync" …` → `tim_search({ query: "sync", root: "P0001" })` and report
+   - `Nothing on "…" …`: the words missed. Retry once with other words or
+     prefixes (`auth*`). Still nothing, or `No session summaries and no open
+     work on "…" …` → `tim_search({ query: "<those words>", root: "P0001" })` and report
      its hits; `"results":[]` → tell the human nothing is recorded.
 4. Answer what was asked: the history in time order as a few bullets, what is
    still open, the newest session's next step with its date.

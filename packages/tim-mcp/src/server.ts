@@ -500,8 +500,10 @@ const TimResumeListSchema = z.object({
 // the viewer work is tagged #tim-inspector, so "tim-viewer" found nothing.
 const TimResumeTopicSchema = z.object({
   topic: z.string().describe(
-    'What the topic is called, in the user\'s own words (e.g. "tim viewer", "session continuity"). ' +
-    'Matched against tags and against summary text, so it need not be an existing tag.',
+    'The topic as 8-16 single words: the user\'s own plus the ones a session summary would use. ' +
+    'Summaries are written in ENGLISH, so give the words in English too (e.g. "Anmeldung login auth ' +
+    'sign-in token OAuth password"). Any word may match and the best sessions are kept, so extra words ' +
+    'hide nothing. One word that is an existing tag finds everything carrying it.',
   ),
   project: z.string().optional()
     .describe('Project label; defaults to the bound project, then to the .tim-project marker at cwd'),
@@ -519,8 +521,8 @@ const TimPreviewBriefingSchema = z.object({
     .describe('Token budget for the rendered preview response; defaults to briefing.maxTokens from config'),
   query: z.string().optional()
     .describe('Optional task query — adds project-scoped context extras without changing binding'),
-  ftsQueryMode: z.enum(['literal', 'or-terms']).optional().default('literal')
-    .describe('How to sanitize query for FTS when selecting task extras'),
+  ftsQueryMode: z.enum(['literal', 'or-terms', 'ranked']).optional()
+    .describe('[deprecated] Leave out: query matches any word, best match first'),
   origin: z.enum(['marker', 'session']).optional()
     .describe('Directive flavour: "marker" (.tim-project) or "session" (TIM session metadata)'),
   cwd: z.string().optional().describe('Directory named in the directive text'),
@@ -643,9 +645,9 @@ const TimLoadProjectSchema = z.object({
   tokenBudget: z.number().int().min(1).max(MAX_TOKEN_BUDGET).optional()
     .describe('Token budget for the rendered project brief; defaults to briefing.maxTokens from config'),
   query: z.string().optional()
-    .describe('Optional task query — adds project-scoped context extras inside the brief'),
-  ftsQueryMode: z.enum(['literal', 'or-terms']).optional().default('literal')
-    .describe('How to sanitize query for FTS when selecting task extras'),
+    .describe('Optional task query, a plain sentence or keywords — adds the best-matching project entries inside the brief'),
+  ftsQueryMode: z.enum(['literal', 'or-terms', 'ranked']).optional()
+    .describe('[deprecated] Leave out: query matches any word, best match first'),
   sections: z.array(z.string()).nullable().optional().default(null)
     .describe('Optional section IDs/labels to filter direct children'),
   sessionId: z.string().optional().describe(
@@ -807,9 +809,11 @@ export const TOOL_DEFS: Array<{
   },
   {
     name: 'tim_search',
-    description: 'Search TIM entries using FTS5 full-text search: keywords, "quoted phrases", ' +
-      'prefix*. NOT SQL — no column filters. For a vague query, broaden the keywords ' +
-      'or quote a phrase you remember; for a known label use tim_read directly. Pass tag without query for a pure tag lookup: ' +
+    description: 'Full-text search over TIM entries. Any word may match; entries matching more and rarer ' +
+      'words rank first, so extra words never hide a hit. There are no synonyms and no stemming: put 8-16 words into ' +
+      'ONE query, the terms the entry itself would use, in the user\'s language AND English ("restore Wiederherstellung ' +
+      'backup snapshot kaputt corrupt"). To narrow: "quoted phrase", word1 AND word2, title:word, tags:word; prefix* ' +
+      'covers word forms. For a known label use tim_read directly. Pass tag without query for a pure tag lookup: ' +
       'everything carrying that tag, oldest first. With both, tag filters the ranked results ' +
       'as before. Returns {results, returned, omitted, truncated}; ' +
       'results contain bounded excerpts. Use tim_read for the full body. ' +
@@ -994,7 +998,7 @@ export const TOOL_DEFS: Array<{
     name: 'tim_resume_topic',
     description:
       'Recall what the bound project recorded about a topic, named in plain words rather than as a tag: ' +
-      'the batch summaries matching it, in chronological order across the most recent sessions, the ' +
+      'the best-matching session summaries in chronological order, the ' +
       'tasks/bugs/ideas on the same topic, and — from the newest session that touched it — its handoff ' +
       'note and the turns no summary covers yet. Searches tags and summary text together, so it finds ' +
       'the work even when the tag is spelled differently than the topic. Pure read: binds nothing, ' +
@@ -1192,7 +1196,7 @@ async function resolveBriefingQueryExtras(
   store: TimStore,
   projectLabel: string,
   query: string | undefined,
-  ftsQueryMode: 'literal' | 'or-terms',
+  ftsQueryMode: Parameters<typeof searchTaskBriefingExtras>[3],
 ): Promise<Entry[]> {
   if (!query?.trim()) return [];
   return searchTaskBriefingExtras(store, projectLabel, query, ftsQueryMode);
@@ -1832,7 +1836,8 @@ async function applyWith(
   if (ftsTerms.length > 0) {
     const hitIds = new Set<string>();
     for (const q of ftsTerms) {
-      const hits = await store.searchFts(q, 1000);
+      // A filter, not a question: every word has to be there.
+      const hits = await store.searchFts(q, 1000, { ftsQueryMode: 'literal' });
       for (const e of hits) hitIds.add(e.id);
     }
     result = result.filter(e => hitIds.has(e.id));

@@ -357,9 +357,9 @@ describe('tim_resume_topic renders sessions, not batches', () => {
   });
 });
 
-// OR-widened sessions are noise unless Jev keeps them. Tag and AND hits stay
-// on today's path and are never sent: a real tag must not disappear because
-// the rollup paraphrased it, and a null reply must not leak the raw OR set.
+// The tail of the any-word search is noise unless Jev keeps it. Tag and AND hits
+// are never sent: a real tag must not disappear because the rollup paraphrased
+// it. Without an answer only the best-ranked sessions come in, never the raw set.
 describe('tim_resume_topic Jev relevance filter', () => {
   let store: TimStore;
   let sessions: SessionManager;
@@ -428,7 +428,7 @@ describe('tim_resume_topic Jev relevance filter', () => {
     return calls;
   }
 
-  it('matches today byte for byte when Jev does not answer', async () => {
+  it('falls back to the ranking, byte for byte as without a key, when Jev does not answer', async () => {
     await seedSession({
       id: 'and-hit', date: '2026-01-01T10:00:00.000Z', tag: '#other',
       summary: 'alpha and bravo both named here',
@@ -442,12 +442,45 @@ describe('tim_resume_topic Jev relevance filter', () => {
 
     const without = formatTopicResume(await collectTopicResume(store, 'P0084', 'alpha-bravo'));
     expect(without).toContain('and-hit');
-    expect(without).not.toContain('or-only');
+    expect(without).toContain('or-only');
 
     process.env.JEV_API_KEY = 'test-key';
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
     const failed = formatTopicResume(await collectTopicResume(store, 'P0084', 'alpha-bravo'));
     expect(failed).toBe(without);
+  });
+
+  it('finds the session for a topic given as many words, tasks included, without a key', async () => {
+    await seedSession({
+      id: 'login', date: '2026-01-01T10:00:00.000Z', tag: '#other',
+      summary: 'OAuth login replaced the password form',
+      rollup: 'OAuth login replaced the password form',
+    });
+    await seedSession({
+      id: 'invoice', date: '2026-02-01T10:00:00.000Z', tag: '#other',
+      summary: 'invoice tax rounds per line',
+      rollup: 'invoice tax rounds per line',
+    });
+    await store.write('Expire login tokens\nafter a day', {
+      parentId: (await store.read('P0084'))!.id, metadata: { type: 'task', task: { status: 'todo' } },
+    });
+    const topic = await collectTopicResume(
+      store, 'P0084', 'Anmeldung Berechtigungen login auth session sign-in permission OAuth*',
+    );
+    expect(topic.sessions.map(s => s.sessionId)).toEqual(['login']);
+    expect(topic.work.map(w => w.entry.title)).toEqual(['Expire login tokens']);
+  });
+
+  it('adds only the six best-ranked sessions without a key', async () => {
+    for (let i = 0; i < 9; i++) {
+      const summary = i === 0 ? 'alpha charlie delta' : `alpha only ${i}`;
+      await seedSession({
+        id: `rank-${i}`, date: `2026-01-0${i + 1}T10:00:00.000Z`, tag: '#other', summary, rollup: summary,
+      });
+    }
+    const topic = await collectTopicResume(store, 'P0084', 'alpha bravo charlie delta');
+    expect(topic.sessionsMatched).toBe(6);
+    expect(topic.sessions.map(s => s.sessionId)).toContain('rank-0');
   });
 
   it('judges at most 48 widened sessions, newest first, in one parallel round', async () => {

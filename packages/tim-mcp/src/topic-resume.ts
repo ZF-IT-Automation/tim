@@ -10,10 +10,11 @@
 // their bodies. Full text is forgiving but bm25-ranked and truncating, so it
 // cannot promise completeness the way the tag scan does.
 //
-// When a Jev key is present, a third path ORs the topic words (minus a few
-// generic tokens) across summaries and keeps a session only if Jev says it is
-// about the topic. No key, or a null reply, leaves the two paths above as they
-// are — an unfiltered OR set is worse than today's result.
+// Requiring every word finds nothing for a topic given as many words, or in
+// German when the summaries are English. So a third path takes any topic word
+// (minus a few generic tokens). That set is noisy at the tail: with a Jev key a
+// session stays only if Jev says it is about the topic; without a key, or when
+// Jev does not answer, only the best-ranked sessions are added.
 import type { Entry } from 'tim-core';
 import { askJev, jevNoul, resolveEntrySearchStatus, resolveJevApiKey, truncateSummary } from 'tim-core';
 import type { TimStore } from 'tim-store';
@@ -144,6 +145,10 @@ const JEV_KEEP = 0.75;
 const JEV_ENTRY_CHARS = 550;
 /** Summaries, not commits. A short page of commits starved the text Jev judges. */
 const WIDEN_LIMIT = 300;
+/** Sessions taken by rank alone, without Jev. Past this many, precision falls off. */
+const MAX_RANKED_SESSIONS = 6;
+/** Notes, tasks and bugs taken by rank, beside the ones that match every word. */
+const MAX_RANKED_WORK = 12;
 /**
  * These match the structural tag `#session-summary` or the product name, so an
  * OR of them is the whole history. Jev does not reliably reject that flood.
@@ -201,7 +206,7 @@ async function absorbHit(
   }
 }
 
-/** Topic words for the OR widening. Generic tokens are dropped, not quoted. */
+/** Topic words for the ranked search. Generic tokens are dropped, not quoted. */
 function orTopicTerms(topic: string): string[] {
   return topic
     .replace(/^#/, '')
@@ -225,36 +230,42 @@ function jevJudgementText(rec: SessionCandidate): string {
 }
 
 /**
- * Union Jev-kept OR sessions into `candidates`. Sessions already found by the
- * tag or AND path are not sent and are not touched. A null chunk is dropped
- * whole — never merged unfiltered.
+ * Union the sessions that match any topic word into `candidates`: the ones Jev
+ * keeps, or the best-ranked few when no Jev answer came at all. Sessions already
+ * found by the tag or AND path are not sent and are not touched. A null chunk
+ * beside an answered one is dropped whole.
  */
-async function mergeJevWidenedSessions(
+async function mergeWidenedSessions(
   store: TimStore,
   projectLabel: string,
   topic: string,
+  words: string,
   candidates: Map<string, SessionCandidate>,
 ): Promise<void> {
-  if (!resolveJevApiKey()) return;
-  const terms = orTopicTerms(topic);
-  if (terms.length === 0) return;
-  // or-terms mode only ORs quoted terms; a bare word list falls back to AND.
-  const orQuery = terms.map(term => `"${term.replace(/"/g, ' ').trim()}"`).filter(q => q !== '""').join(' OR ');
-  if (!orQuery) return;
-
-  const widenedHits = await store.searchFts(orQuery, WIDEN_LIMIT, {
+  const widenedHits = await store.searchFts(words, WIDEN_LIMIT, {
     project: projectLabel,
-    ftsQueryMode: 'or-terms',
+    ftsQueryMode: 'ranked',
     includeKinds: [KIND_BATCH, KIND_SUMMARY_ROOT],
   });
 
-  const fresh = new Map<string, SessionCandidate>();
-  const already = new Set(candidates.keys());
-  for (const hit of widenedHits) {
-    await absorbHit(store, fresh, hit, already);
+  // In rank order: a session stands where its best hit stands.
+  const byRank = new Map<string, SessionCandidate>();
+  for (const hit of widenedHits) await absorbHit(store, byRank, hit);
+  const best = [...byRank].slice(0, MAX_RANKED_SESSIONS);
+  for (const id of candidates.keys()) byRank.delete(id);
+  if (byRank.size === 0) return;
+  if (resolveJevApiKey() && await mergeJevKept(topic, byRank, candidates)) return;
+  for (const [id, rec] of best) {
+    if (!candidates.has(id)) candidates.set(id, { ...rec, absorbed: 0 });
   }
-  if (fresh.size === 0) return;
+}
 
+/** False when Jev answered nothing, so the caller can fall back to the ranking. */
+async function mergeJevKept(
+  topic: string,
+  fresh: Map<string, SessionCandidate>,
+  candidates: Map<string, SessionCandidate>,
+): Promise<boolean> {
   // Newest first: the recency cap renders the newest sessions, so older widened
   // hits past the budget could not have been shown anyway.
   const ordered = [...fresh.entries()]
@@ -262,6 +273,7 @@ async function mergeJevWidenedSessions(
     .slice(0, JEV_MAX_SESSIONS);
   const chunks: Array<typeof ordered> = [];
   for (let i = 0; i < ordered.length; i += JEV_CHUNK) chunks.push(ordered.slice(i, i + JEV_CHUNK));
+  let answered = false;
   await Promise.all(chunks.map(async chunk => {
     const entries = chunk.map(([, rec], n) => `E${n}: ${jevJudgementText(rec)}`);
     const questions: Record<string, { type: 'noul'; instructions: string }> = {};
@@ -270,6 +282,7 @@ async function mergeJevWidenedSessions(
     });
     const answers = await askJev('topic-recall', { topic, entries }, questions);
     if (!answers) return;
+    answered = true;
     chunk.forEach(([id, rec], n) => {
       const noul = jevNoul(answers, `e${n}`);
       // Widened hits are not in `otherHits`. Counting them as absorbed would
@@ -277,6 +290,7 @@ async function mergeJevWidenedSessions(
       if (noul !== undefined && noul >= JEV_KEEP) candidates.set(id, { ...rec, absorbed: 0 });
     });
   }));
+  return answered;
 }
 
 type TaggedSessionCandidate = SessionCandidate & { projectLabel: string };
@@ -288,17 +302,25 @@ async function gatherTopicForProject(
   needle: string,
   words: string,
 ): Promise<{ candidates: Map<string, SessionCandidate>; hits: Entry[] }> {
-  const [tagged, matched] = await Promise.all([
+  // The generic tokens go: `session` alone would rank every summary.
+  const rankedWords = orTopicTerms(topic).join(' ');
+  const [tagged, matched, ranked] = await Promise.all([
     store.searchByTag(needle, MAX_TAG_HITS, projectLabel, { skipTemporalEligibility: true }),
     store.searchFts(words, MAX_FTS_HITS, {
       project: projectLabel,
+      ftsQueryMode: 'literal',
       excludeKinds: FLOODING_KINDS,
     }),
+    store.searchFts(rankedWords, MAX_RANKED_WORK, {
+      project: projectLabel,
+      ftsQueryMode: 'ranked',
+      excludeKinds: [...FLOODING_KINDS, KIND_BATCH, KIND_SUMMARY_ROOT],
+    }),
   ]);
-  const hits = [...new Map([...tagged, ...matched].map(e => [e.id, e])).values()];
+  const hits = [...new Map([...tagged, ...matched, ...ranked].map(e => [e.id, e])).values()];
   const candidates = new Map<string, SessionCandidate>();
   for (const hit of hits) await absorbHit(store, candidates, hit);
-  await mergeJevWidenedSessions(store, projectLabel, topic, candidates);
+  await mergeWidenedSessions(store, projectLabel, topic, rankedWords, candidates);
   return { candidates, hits };
 }
 
@@ -321,8 +343,8 @@ export async function collectTopicResume(
   // "sync-server" as the adjacent phrase `sync server` — so the hyphen silently
   // demands a word order the prose never has to use. Measured in P0063:
   // "sync-server" matched no batch summary at all, while the same words as
-  // separate terms matched several. Splitting them turns the phrase into an AND,
-  // which is what a two-word topic actually means.
+  // separate terms matched several. Splitting them turns the phrase into an AND:
+  // those hits are certain, the ranked search adds the ones matching some words.
   const words = topic.replace(/^#/, '').replace(/[-_]+/g, ' ');
 
   const neighbours = await listRelatedProjects(store, projectLabel);

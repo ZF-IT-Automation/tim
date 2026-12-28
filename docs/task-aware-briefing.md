@@ -9,8 +9,8 @@ Both tools accept the same optional parameters:
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
 | `tokenBudget` | integer 1–64000 | **12288** (12 KB) when omitted | Bounds the **rendered MCP text** for `tim_load_project` and `tim_preview_briefing` |
-| `query` | string | none | Adds project-scoped task context extras |
-| `ftsQueryMode` | `literal` \| `or-terms` | `literal` | Passed through to scoped FTS for `query` |
+| `query` | string | none | Adds project-scoped task context extras; any word may match, best match first |
+| `ftsQueryMode` | `literal` \| `or-terms` \| `ranked` | `ranked` | Deprecated, leave out. `literal` requires every word of `query` |
 
 `tim_preview_briefing` still accepts deprecated `maxTokens` as an alias for `tokenBudget` (including historical `maxTokens: 0` to omit directive briefing content).
 
