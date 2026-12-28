@@ -322,6 +322,9 @@ function runCliProcess(
       stderr += chunk.toString();
     });
 
+    // A CLI that exits before it reads the prompt (unknown model, no login) breaks the pipe.
+    // Unhandled, that error ends this process before the next CLI is tried; the exit code tells.
+    child.stdin.on('error', () => {});
     if (prompt !== null) {
       child.stdin.write(prompt);
     }

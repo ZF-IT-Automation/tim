@@ -241,6 +241,8 @@ function spawnRememberSubprocessImpl(
       stderr += chunk.toString();
     });
 
+    // Exited before reading its input: 'close' reports it; unhandled, EPIPE would end the MCP server.
+    child.stdin.on('error', () => {});
     child.stdin.write(JSON.stringify(input));
     child.stdin.end();
 
