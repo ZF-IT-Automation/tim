@@ -2,6 +2,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { TimStore } from '../store.js';
+import { ensureInboxProject } from '../session-tree.js';
 
 let store: TimStore;
 
@@ -48,6 +49,32 @@ describe('CurateManager', () => {
       const staging = await store.getStaging();
       const keys = staging.map(s => s.key);
       expect(keys).toContain('STAGE-NEW');
+    });
+
+    it.each([
+      ['its own missing parent', 'o'],
+      ['a missing id above its parent', 'a'],
+      ['a missing id further up', 'b'],
+    ])('rejects a rename to %s and changes nothing', async (_name, id) => {
+      await store.write('Orphan', { id: 'o', parentId: 'x' });
+      await store.write('A', { id: 'a', parentId: 'o' });
+      await store.write('B', { id: 'b', parentId: 'a' });
+      const rows = () => store.getDb().prepare('SELECT * FROM entries ORDER BY id').all();
+      const before = rows();
+      const staged = (await store.getStaging()).length;
+
+      expect(() => store.curate().renameEntry(id, 'x')).toThrow(/Cannot rename .* below x/);
+
+      expect(rows()).toEqual(before);
+      expect((await store.getStaging()).length).toBe(staged);
+    });
+
+    it('still adopts orphans that are not above the renamed entry', async () => {
+      await store.write('Orphan', { id: 'o', parentId: 'x' });
+      await store.write('A', { id: 'a' });
+
+      expect(store.curate().renameEntry('a', 'x').parentId).toBeNull();
+      expect((await store.read('o'))!.parentId).toBe('x');
     });
   });
 
@@ -218,6 +245,31 @@ describe('CurateManager', () => {
 
         expect((await store.read('kept'))!.parentId).toBeNull();
         expect((await store.read('mid'))!.parentId).toBe('kept');
+      });
+
+      it('merges two entries that already form a cycle by moving the kept one to root', async () => {
+        await store.write('Duplicate', { id: 'dup' });
+        await store.write('Kept', { id: 'kept', parentId: 'dup' });
+        setParent('dup', 'kept');
+
+        store.runExclusive(() => store.mergeSystemRepairEntrySync('dup', 'kept'));
+
+        expect((await store.read('kept'))!.parentId).toBeNull();
+      });
+
+      it.each([
+        ['under the missing P0000', 'P0000'],
+        ['below an orphan of the missing P0000', 'o'],
+      ])('moves an Inbox found %s to root instead of below itself', async (_name, parentId) => {
+        await store.write('Orphan', { id: 'o', parentId: 'P0000' });
+        await store.write('Inbox', { id: 'd', parentId, metadata: { kind: 'project', label: 'P0000' } });
+
+        const inbox = await ensureInboxProject(store);
+
+        expect(inbox).toMatchObject({ id: 'P0000', parentId: null, depth: 1 });
+        expect((await store.read('o'))!.parentId).toBe('P0000');
+        const staged = (await store.getStaging()).filter(row => row.key === 'P0000').at(-1)!;
+        expect(JSON.parse(staged.payload as string).parent_id).toBeNull();
       });
     });
   });

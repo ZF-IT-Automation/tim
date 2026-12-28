@@ -134,6 +134,10 @@ export class CurateManager {
 
       const collision = getEntry(this.db, newId);
       if (collision) throw new Error(`Entry already exists: ${newId}`);
+      // Orphans can wait below an id that does not exist yet, so taking that id can close a cycle.
+      if (hasAncestor(this.db, oldId, newId)) {
+        throw new Error(`Cannot rename ${oldId} to ${newId}: the entry is already below ${newId}, a missing parent. Move it first.`);
+      }
 
       const affectedEntryIds = new Set<string>();
 

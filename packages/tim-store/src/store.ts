@@ -2000,6 +2000,10 @@ ${zeroExchangeFilter}
     if (this.db.prepare('SELECT 1 FROM entries WHERE id = ?').get(newId)) {
       throw new Error(`Entry already exists: ${newId}`);
     }
+    // An entry below orphans of newId would end up below itself. Repair must not fail, so it goes to root.
+    if (hasAncestor(this.db, oldId, newId)) {
+      this.db.prepare('UPDATE entries SET parent_id = NULL, depth = 1 WHERE id = ?').run(oldId);
+    }
 
     this.db.prepare(`
       INSERT INTO entries (id, parent_id, title, content, content_type, depth, confidence,
@@ -2047,10 +2051,12 @@ ${zeroExchangeFilter}
     ).get(source.id, source.title, source.content, source.metadata, source.tags) as { value: string };
     this.db.prepare('UPDATE entries SET metadata = ? WHERE id = ?')
       .run(mergedMetadata, targetId);
-    // The source's children move below the target, so a target below the source first takes its place.
+    // The source's children move below the target, so a target below the source first takes its place
+    // (or goes to root, when the two already form a cycle).
     if (hasAncestor(this.db, targetId, sourceId)) {
+      const inCycle = hasAncestor(this.db, sourceId, targetId);
       this.db.prepare('UPDATE entries SET parent_id = ?, depth = ? WHERE id = ?')
-        .run(source.parent_id, source.depth, targetId);
+        .run(inCycle ? null : source.parent_id, inCycle ? 1 : source.depth, targetId);
     }
 
     const rewrite = this.repointEntryReferencesSync(sourceId, targetId);
