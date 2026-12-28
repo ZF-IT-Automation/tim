@@ -44,13 +44,14 @@ export async function recordSummaryFailure(
   sessionId: string,
   error: string,
   resumeAfter = 0,
+  at = new Date().toISOString(),
 ): Promise<void> {
   const session = await store.read(sessionId);
   if (!session || session.metadata.kind !== 'session') return;
   // stdout of a failed CLI can repeat the transcript; the full text is in the log.
   const line = error.split(' stdout=')[0]!.replace(/\s+/g, ' ').trim().slice(0, ERROR_MAX_CHARS);
   await store.update(sessionId, {
-    metadata: { summary_failure: { at: new Date().toISOString(), error: line, resumeAfter } },
+    metadata: { summary_failure: { at, error: line, resumeAfter } },
   });
 }
 

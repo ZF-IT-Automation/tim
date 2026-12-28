@@ -120,16 +120,14 @@ describe('sweepIdleSessions (criteria 5–9, 13)', () => {
     const spawn = vi.fn();
     const results = await sweepIdleSessions(store, { spawn, now, idleMinutes: 15 });
 
-    // A bound session needs no marker in its cwd (follow the work).
-    expect(spawn).toHaveBeenCalledTimes(2);
-    const spawned = results.filter(r => r.reason === 'spawned').map(r => r.sessionId).sort();
-    expect(spawned).toEqual(['idle-s', 'nomarker-s']);
-
-    const errors = store.getDb().prepare(
-      `SELECT error FROM error_log WHERE tool = 'idle_sweep'`,
-    ).all() as Array<{ error: string }>;
-    expect(errors).toHaveLength(1);
-    expect(errors[0]!.error).toContain('does not exist');
+    // A bound session needs no marker in its cwd (follow the work), nor a folder that still
+    // exists: a removed worktree is swept from the home directory.
+    expect(spawn.mock.calls.map(([r]) => [r.sessionId, r.cwd]).sort()).toEqual([
+      ['idle-s', idleDir],
+      ['missing-s', os.homedir()],
+      ['nomarker-s', noMarkerDir],
+    ]);
+    expect(results.find(r => r.sessionId === 'fresh-s')?.reason).toBe('not-idle');
   });
 
   it('criterion 9: caps spawns at maxSpawnsPerPass across distinct cwds', async () => {

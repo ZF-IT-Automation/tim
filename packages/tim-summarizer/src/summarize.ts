@@ -579,13 +579,13 @@ async function previousFailure(sessionId: string): Promise<SummaryFailure | null
 }
 
 /** Leave the outcome on the session: doctor reports it and the next spawn backs off. */
-async function noteRunOutcome(sessionId: string, error: string | null, resumeAfter: number): Promise<void> {
+async function noteRunOutcome(sessionId: string, error: string | null, resumeAfter: number, at?: string): Promise<void> {
   let store: TimStore | null = null;
   try {
     store = new TimStore(resolveDbPath());
     const resolved = store.resolveSessionAlias(sessionId);
     if (error === null) await clearSummaryFailure(store, resolved);
-    else await recordSummaryFailure(store, resolved, error, resumeAfter);
+    else await recordSummaryFailure(store, resolved, error, resumeAfter, at);
   } catch {
     /* best effort: the log has the failure too */
   } finally {
@@ -613,6 +613,8 @@ export async function runSummarizerLoop(
   let skipTo = 0;
   let failedInARow = 0;
   let resumeAfter = 0;
+  // Set while the only failure is the previous run's: its time stays, so this run starts no new pause.
+  let failedAt: string | undefined;
 
   const onMCPError = async (tool: string, error: string, stack?: string) => {
     lastError = `${tool}: ${error}`;
@@ -636,6 +638,7 @@ export async function runSummarizerLoop(
     if (skipTo > 0) {
       if (batch.exchanges.length > 0) {
         failure = previous!.error;
+        failedAt = previous!.at;
       } else {
         skipTo = 0;
         batch = await nextBatch();
@@ -670,6 +673,7 @@ export async function runSummarizerLoop(
             failure = status === 'no-chain' ? noChainHint()
               : status === 'ok' ? 'model reply held no summary text'
               : lastError ?? 'every summarizer CLI failed';
+            failedAt = undefined;
             opts.onDegraded?.({ batchIndex: batch.batchIndex, status: failed });
             failedInARow += 1;
             skipTo = batch.batchIndex;
@@ -678,6 +682,9 @@ export async function runSummarizerLoop(
               resumeAfter = skipTo;
               break;
             }
+            // Now, not only at the end: a hanging CLI uses up the time budget, and the supervisor
+            // then kills this process during the next batch.
+            await noteRunOutcome(sessionId, failure, skipTo);
             batch = await nextBatch();
             continue;
           }
@@ -699,7 +706,7 @@ export async function runSummarizerLoop(
       batch = await nextBatch();
     }
   } finally {
-    if (failure !== null || written > 0) await noteRunOutcome(sessionId, failure, resumeAfter);
+    if (failure !== null || written > 0) await noteRunOutcome(sessionId, failure, resumeAfter, failedAt);
     // A failed run without a new batch has nothing to condense, and folding would
     // replace an earlier condensed rollup.
     if (failure === null || written > 0) try {

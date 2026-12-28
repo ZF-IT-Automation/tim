@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import {
   deriveCounters,
@@ -7,7 +8,6 @@ import {
   findChildByKind,
   KIND_EXCHANGE_BATCH,
   KIND_EXCHANGES_ROOT,
-  ErrorLogger,
   isSummarySkipCurrent,
   markSummarySkipped,
   readSummaryFailure,
@@ -176,15 +176,6 @@ const SWEEP_ATTEMPTS_KEY = 'sweep_attempts';
 /** batchesSummarized at last sweep spawn — compared on the next pass. */
 const SWEEP_BATCHES_AT_SPAWN_KEY = 'sweep_batches_at_spawn';
 
-/**
- * Sessions already reported as unsweepable, for the life of this process. A broken
- * cwd does not heal between ticks, so a per-pass set would write the same row every
- * `interval_minutes` — 288 rows a day per broken session, against a log that rotates
- * at 10k. Process-scoped is the right lifetime: it survives the ticks, and a restart
- * is exactly when the situation may have changed.
- */
-const sweepSkipLogged = new Set<string>();
-
 export interface IdleSweepOptions {
   idleMinutes?: number;
   maxSpawnsPerPass?: number;
@@ -211,7 +202,6 @@ const EXHAUSTED_RETRY_MS = 6 * 3_600_000;
 
 export type IdleSweepReason =
   | SessionStopReason
-  | 'no-cwd'
   | 'not-idle'
   | 'no-pending'
   | 'exhausted'
@@ -295,7 +285,6 @@ export async function sweepIdleSessions(
     nowMs() - (opts.health?.staleMinutes ?? DEFAULT_STALE_MINUTES) * 60_000,
   ).toISOString();
   const stale = { sessions: 0, exchanges: 0, oldest: null as string | null };
-  const errorLogger = new ErrorLogger(store.getDb());
   const results: IdleSweepResult[] = [];
   let spawns = 0;
 
@@ -335,35 +324,11 @@ export async function sweepIdleSessions(
     }
     if (spawns >= maxSpawns) continue;
 
-    const cwdRaw = session.metadata.cwd;
-    if (typeof cwdRaw !== 'string' || !cwdRaw.trim()) {
-      const key = `${sessionId}:no-cwd`;
-      if (!sweepSkipLogged.has(key)) {
-        errorLogger.logError({
-          tool: 'idle_sweep',
-          error: 'session missing metadata.cwd — skipped',
-          sessionId,
-        });
-        sweepSkipLogged.add(key);
-      }
-      results.push({ sessionId, reason: 'no-cwd' });
-      continue;
-    }
-    const cwd = cwdRaw.trim();
-
-    if (!fs.existsSync(cwd)) {
-      const key = `${sessionId}:missing-dir`;
-      if (!sweepSkipLogged.has(key)) {
-        errorLogger.logError({
-          tool: 'idle_sweep',
-          error: `session cwd does not exist: ${cwd}`,
-          sessionId,
-        });
-        sweepSkipLogged.add(key);
-      }
-      results.push({ sessionId, reason: 'no-cwd' });
-      continue;
-    }
+    // The folder only holds the lock and the log; the model CLIs run in the home directory
+    // anyway. Without it (a removed worktree) the session would stay unsummarized, and the
+    // outage warning on, for good.
+    const recorded = typeof session.metadata.cwd === 'string' ? session.metadata.cwd.trim() : '';
+    const cwd = recorded && fs.existsSync(recorded) ? recorded : os.homedir();
 
     let sessionMeta = session.metadata as Record<string, unknown>;
     let attempts = getSweepAttempts(sessionMeta);

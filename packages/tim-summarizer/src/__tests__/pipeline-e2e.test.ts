@@ -400,6 +400,27 @@ describe('pipeline e2e — edge cases', () => {
       expect(await failure()).toBeFalsy();
     });
 
+    it('notes a failed batch before it starts the next one, where the supervisor may kill the run', async () => {
+      const noted: unknown[] = [];
+      const detailed = vi.spyOn(generateSummaryModule, 'generateSummaryDetailed').mockImplementation(async () => {
+        noted.push(await failure());
+        return { text: '', status: 'failed' };
+      });
+      await runSummarizerLoop(SESSION_ID);
+      detailed.mockRestore();
+      expect(noted[0]).toBeFalsy();
+      expect(noted[1]).toMatchObject({ resumeAfter: 1 });
+    });
+
+    it('a run without a failure of its own does not renew the pause', async () => {
+      await run([1, 2], 1);
+      const at = '2026-01-01T00:00:00.000Z';
+      await fileStore.update(SESSION_ID, { metadata: { summary_failure: { ...(await failure()) as object, at } } });
+      const { calls } = await run([], 1);
+      expect(calls).toEqual([[3, 4, 5, 6, 7, 8]]);
+      expect(await failure()).toMatchObject({ at, resumeAfter: 0 });
+    });
+
     it('a dead chain is asked for two batches per run, not for the whole backlog', async () => {
       const { stored, calls } = await run([1, 2, 3, 4, 5, 6, 7, 8], 1);
       expect(calls).toEqual([[1, 2]]);
