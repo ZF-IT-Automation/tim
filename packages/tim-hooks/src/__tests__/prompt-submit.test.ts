@@ -292,8 +292,10 @@ describe('runPromptSubmit', () => {
       `Overview of the importer. ${'It has many parts and a long history. '.repeat(12)}`,
       `Scheduling runs nightly. ${'The timer is a systemd unit on the host. '.repeat(12)}`,
       'Quarantine: rows with a broken checksum go to the quarantine table.',
-      `Appendix. ${'Nothing to see here either, move on. '.repeat(12)}`,
+      `Appendix. ${'Nothing to see here either, move on. '.repeat(2)}`,
     ].join('\n\n');
+    const quarantine = 'Quarantine: rows with a broken checksum go to the quarantine table. '
+      + 'Appendix. Nothing to see here either, move on. Nothing to see here either, move on.';
 
     async function show(entry: { id: string }, prompt = 'importer') {
       vi.spyOn(store, 'search').mockResolvedValue([(await store.read(entry.id))!]);
@@ -316,7 +318,7 @@ describe('runPromptSubmit', () => {
     it('shows the best-matching passage of a longer body and says how to get the rest', async () => {
       const entry = await store.write(`CSV importer\n${long}`, { metadata: { kind: 'note' } });
       expect(await show(entry, 'where do rows with a broken checksum go')).toEqual([
-        `TIM erinnert (${day(entry.createdAt)}): CSV importer — Quarantine: rows with a broken checksum go to the quarantine table. ${cutMark(entry.id)}`,
+        `TIM erinnert (${day(entry.createdAt)}): CSV importer — ${quarantine} ${cutMark(entry.id)}`,
       ]);
       // Between 700 and 1500 characters the passage is ranked too, not just the head.
       const shorter = await store.write(
@@ -324,6 +326,54 @@ describe('runPromptSubmit', () => {
         { metadata: { kind: 'note' } },
       );
       expect((await show(shorter, 'which checksum'))[0]).toContain(`— Checksum: CRC32. ${cutMark(shorter.id)}`);
+    });
+
+    it('shows the text below the heading that matches, never the heading alone', async () => {
+      const bug = [
+        'The nightly import loses rows whose checksum is wrong; found on 2026-11-02 while comparing totals.',
+        `## Symptom\n\n${'Totals in the report are lower than in the source file. '.repeat(5)}`,
+        `## Cause\n\n${'The reader skips a row it cannot verify and logs nothing. '.repeat(4)}`,
+        '## Fix for the checksum\n\nUse CRC32C with the seed 0xFFFFFFFF, not CRC32.',
+      ].join('\n\n');
+      expect(bug.length).toBeGreaterThan(700);
+      expect(bug.length).toBeLessThan(1500);
+      const entry = await store.write(`Checksum rows vanish\n${bug}`, { metadata: { kind: 'bug' } });
+      const fix = '## Fix for the checksum Use CRC32C with the seed 0xFFFFFFFF, not CRC32.';
+      expect(await show(entry, 'Was war der fix for checksum?')).toEqual([
+        `TIM erinnert (${day(entry.createdAt)}): Checksum rows vanish — ${fix} ${cutMark(entry.id)}`,
+      ]);
+      vi.spyOn(store, 'searchFailures').mockResolvedValue([entry]);
+      vi.spyOn(store, 'search').mockResolvedValue([]);
+      expect((await runPromptSubmit(store, { prompt: 'Deploy the fix for checksum', jev: false }))!.lines).toEqual([
+        `TIM guard (bug): Checksum rows vanish [${entry.id}] — ${fix} ${cutMark(entry.id)}`,
+      ]);
+
+      // The matching words may be split between a heading and its text, and a title heading ties.
+      const runbook = await store.write(`Runbook\n# Deploy runbook\n\n${[
+        `## Production\n\n${'Merge to main and wait for the green build of the image. '.repeat(16)}`,
+        '## Rollback\n\n- Start the deploy job again with the previous tag.\n- Then clear the cache.',
+      ].join('\n\n')}`, { metadata: { kind: 'note' } });
+      expect((await show(runbook, 'deploy rollback'))[0]).toContain(
+        '— ## Rollback - Start the deploy job again with the previous tag. - Then clear the cache. [cut');
+
+      const crlf = await store.write(`Vanished rows\n${bug.replace(/\n/g, '\r\n')}`, { metadata: { kind: 'bug' } });
+      expect((await show(crlf, 'the fix for checksum'))[0]).toContain(`— ${fix} [cut`);
+
+      // A heading in bold, and a body over 1500 characters.
+      const queue = await store.write(`Queue choice\n${[
+        'We compared three systems. '.repeat(60),
+        '**Decision: queue broker**',
+        'NATS JetStream, because it runs as one binary.',
+      ].join('\n\n')}`, { metadata: { kind: 'note' } });
+      expect((await show(queue, 'which queue broker did we take'))[0]).toContain('NATS JetStream, because it runs as one binary. [cut');
+    });
+
+    it('fills the line with the text after the matching part', async () => {
+      const entry = await store.write(`Importer\n${long}`, { metadata: { kind: 'note' } });
+      expect((await show(entry, 'scheduling'))[0]).toContain(`on the host. ${quarantine} ${cutMark(entry.id)}`);
+      const [line] = await show(entry, 'overview');
+      expect(line).toMatch(/— Overview of the importer\. .*Scheduling runs nightly\. .*… \[cut, /);
+      expect(line!.length).toBeLessThan(860);
     });
 
     it('does not repeat an entry that is only a title, and marks a cut title', async () => {
@@ -343,7 +393,7 @@ describe('runPromptSubmit', () => {
       const result = await runPromptSubmit(store, { prompt: 'Deploy the importer, mind the broken checksum rows', jev: false });
       expect(result!.lines).toEqual([
         `TIM guard (learning): Importer deploy fails [${whole.id}] — ${middling.replace(/\s+/g, ' ')}`,
-        `TIM guard (error): Importer deploy hangs [${cut.id}] — Quarantine: rows with a broken checksum go to the quarantine table. ${cutMark(cut.id)}`,
+        `TIM guard (error): Importer deploy hangs [${cut.id}] — ${quarantine} ${cutMark(cut.id)}`,
       ]);
     });
 

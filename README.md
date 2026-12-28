@@ -211,8 +211,8 @@ places add a fast relevance judgement on top of what they already do, and a fift
 - Opt-in with `"hooks": {"promptSubmit": {"jev": true}}` in `~/.tim/config.json`: the
   "TIM erinnert" reminders before each Claude Code prompt keep only the entries Jev judges
   relevant (often none) and show their most relevant bullet or sentence. Without Jev an entry
-  of up to 700 characters is shown whole and a longer one with its best-matching passage. Either
-  way a line that leaves something out ends in
+  of up to 700 characters is shown whole and a longer one with up to 700 characters from its
+  best-matching passage on. Either way a line that leaves something out ends in
   `[cut, whole entry: tim_read({ id: "<id>", include_body: true })]`. With Jev each prompt goes
   to OpenRouter together with up to 12 matching memory entries (from every project when the
   directory has no `.tim-project` marker; entries marked secret are never sent). One Jev call

@@ -131,32 +131,44 @@ export function termOverlap(text: string, terms: readonly string[]): number {
  * else sentences. With prompt terms, the best-matching parts come first — a long entry (a
  * 14 KB Interfaces body) has its answer past the first 12 parts and the 1500 chars Jev reads.
  */
-export function recallUnits(
-  text: string,
-  terms: readonly string[] = [],
-  { rankAbove = JEV_BODY_CHARS, unitChars = UNIT_CHARS } = {},
-): string[] {
+export function recallUnits(text: string, terms: readonly string[] = []): string[] {
   const t = text.trim();
   let units = t.split(/\n(?=\s*[-*] )/).map(u => u.trim()).filter(Boolean);
   if (units.length < 2) units = t.split(/\n{2,}/).map(u => u.trim()).filter(Boolean);
   if (units.length < 2) units = t.split(/\n/).map(u => u.trim()).filter(Boolean);
   if (units.length < 2) units = sentences(t.replace(/\s+/g, ' '));
-  if (terms.length > 0 && t.length > rankAbove) {
+  if (terms.length > 0 && t.length > JEV_BODY_CHARS) {
     units = units
       .map((u, i) => ({ u, i, score: termOverlap(u, terms) }))
       .sort((a, b) => b.score - a.score || a.i - b.i)
       .map(x => x.u);
   }
-  return units.slice(0, MAX_UNITS).map(u => excerpt(u, unitChars));
+  return units.slice(0, MAX_UNITS).map(u => excerpt(u, UNIT_CHARS));
 }
 
 const collapse = (text: string) => text.replace(/\s+/g, ' ').trim();
 
-/** A short body whole; of a longer one the passage that best matches the prompt, else its head. */
+const isHeading = (part: string) => part.split('\n').every(line => /^\s*(?:#{1,6} .*)?\s*$/.test(line));
+
+/** Where a passage may start. A heading stays with the text below it: alone it says nothing. */
+function passageStarts(text: string): string[] {
+  let parts: string[] = [];
+  for (const part of text.split(/\n\s*\n|\n(?=\s*(?:[-*]|#{1,6}) )/)) {
+    const last = parts[parts.length - 1];
+    if (last !== undefined && isHeading(last)) parts[parts.length - 1] = `${last}\n${part}`;
+    else parts.push(part);
+  }
+  if (parts.length < 2) parts = text.split('\n');
+  return parts.length < 2 ? sentences(text) : parts;
+}
+
+/** A short body whole; a longer one from the part that best matches the prompt on (its head if none does). */
 function plainText(hit: Entry, terms: readonly string[]): string {
-  const full = hit.content || hit.title;
+  const full = (hit.content || hit.title).trim();
   if (collapse(full).length <= SHOWN_CHARS) return full;
-  return recallUnits(full, terms, { rankAbove: SHOWN_CHARS, unitChars: SHOWN_CHARS })[0] ?? full;
+  const parts = passageStarts(full);
+  const scores = parts.map(part => termOverlap(part, terms));
+  return parts.slice(scores.indexOf(scores.reduce((a, b) => Math.max(a, b), 0))).join('\n');
 }
 
 // include_body: a plain tim_read returns only the first 500 characters.
