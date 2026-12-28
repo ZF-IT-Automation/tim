@@ -483,6 +483,40 @@ describe('tim_resume_topic Jev relevance filter', () => {
     expect(topic.sessions.map(s => s.sessionId)).toContain('rank-0');
   });
 
+  it('never lets a newer one-word match take the handoff note or a place from a certain hit', async () => {
+    for (let i = 0; i < 3; i++) {
+      const summary = `Replication protocol step ${i}, push and pull of sync-server deltas`;
+      await seedSession({
+        id: `sync-${i}`, date: `2026-01-0${i + 1}T10:00:00.000Z`, tag: '#sync-server', summary, rollup: summary,
+      });
+    }
+    for (let i = 0; i < 8; i++) {
+      const summary = `Dev server port moved to 517${i}`;
+      await seedSession({
+        id: `noise-${i}`, date: `2026-06-0${i + 1}T10:00:00.000Z`, tag: '#css', summary, rollup: summary,
+      });
+    }
+    // An exact tag, and the same words where every one of them matches.
+    for (const topic of ['#sync-server', 'sync-server', 'sync server']) {
+      const roomy = await collectTopicResume(store, 'P0084', topic);
+      expect(roomy.newest?.sessionId, topic).toBe('sync-2');
+      expect(roomy.sessions.filter(s => !s.someWordsOnly).map(s => s.sessionId)).toEqual(['sync-0', 'sync-1', 'sync-2']);
+      expect(formatTopicResume(roomy)).toMatch(/noise-\d · matches only some of the words/);
+
+      // The free places go to the ranked extras, never a place a certain hit needs.
+      const tight = await collectTopicResume(store, 'P0084', topic, 3);
+      expect(tight.sessions.map(s => s.sessionId), topic).toEqual(['sync-0', 'sync-1', 'sync-2']);
+      expect(formatTopicResume(tight)).not.toContain('earlier ones exist');
+      const four = await collectTopicResume(store, 'P0084', topic, 4);
+      expect(four.sessions.slice(0, 3).map(s => s.sessionId), topic).toEqual(['sync-0', 'sync-1', 'sync-2']);
+      expect(four.sessions).toHaveLength(4);
+    }
+    // Nothing certain: the best-ranked sessions are all there is, so the newest of them counts.
+    const loose = await collectTopicResume(store, 'P0084', 'server Anmeldung');
+    expect(loose.newest?.sessionId).toMatch(/^noise-/);
+    expect(loose.sessions.every(s => s.someWordsOnly)).toBe(true);
+  });
+
   it('judges at most 48 widened sessions, newest first, in one parallel round', async () => {
     for (let i = 0; i < 50; i++) {
       const d = String(i + 1).padStart(2, '0');

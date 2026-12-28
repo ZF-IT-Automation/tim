@@ -49,7 +49,7 @@ label, also from a parent directory). Still none → ask the human which project
 2. Call `tim_resume_topic({ topic: "<those words>", project: "P0001" })`.
 3. Read the result:
    - `── Sessions on this topic (N, oldest first) ──`: one summary per session,
-     in time order. Some share one word only: leave out what is off the subject.
+     in time order. Marked `matches only some of the words`: leave out if off the subject.
      `Newest N of M matching sessions; earlier ones exist.` → say the topic began
      earlier than shown; repeat with `limit` (up to 50) only when that matters.
    - `── Tasks, bugs and ideas on this topic (N) ──`: `[done]` and `[cancelled]`

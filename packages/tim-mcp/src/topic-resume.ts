@@ -14,7 +14,8 @@
 // German when the summaries are English. So a third path takes any topic word
 // (minus a few generic tokens). That set is noisy at the tail: with a Jev key a
 // session stays only if Jev says it is about the topic; without a key, or when
-// Jev does not answer, only the best-ranked sessions are added.
+// Jev does not answer, only the best-ranked sessions are added. Those are a
+// guess: they fill free places and never displace a certain hit or its note.
 import type { Entry } from 'tim-core';
 import { askJev, jevNoul, resolveEntrySearchStatus, resolveJevApiKey, truncateSummary } from 'tim-core';
 import type { TimStore } from 'tim-store';
@@ -74,6 +75,8 @@ export interface TopicSessionHit {
   source: 'rollup' | 'batches';
   /** Batches that matched, kept for the count the fallback case reports. */
   batchCount: number;
+  /** In by rank alone: it shares some topic words, nothing confirmed the topic. */
+  someWordsOnly?: true;
 }
 
 export interface TopicResume {
@@ -84,13 +87,19 @@ export interface TopicResume {
   projectLabel: string;
   /** Batch summaries matching the topic, oldest first — capped to the newest `limit` sessions. */
   sessions: TopicSessionHit[];
-  /** How many sessions matched before the cap, so a partial history says it is one. */
+  /**
+   * How many sessions matched before the cap, so a partial history says it is one.
+   * Ranked extras cut off beside certain hits are not counted: no history is lost.
+   */
   sessionsMatched: number;
   /** Matched entries absorbed into the rendered session blocks, for the remainder line. */
   matchedEntries: number;
   /** Tasks, bugs and ideas matching the topic. */
   work: TopicWorkHit[];
-  /** The newest session among the hits — the only one whose note and turns are shown. */
+  /**
+   * The newest session among the certain hits (among the ranked ones when nothing
+   * is certain) — the only one whose note and turns are shown.
+   */
   newest?: { sessionId: string; date: string; handoffNote?: string; rawTurns: string[] };
   /** Total entries matched, including the kinds this view does not render. */
   otherHits: number;
@@ -160,6 +169,7 @@ type SessionCandidate = {
   summaryRoot: Entry;
   batches: Entry[];
   absorbed: number;
+  someWordsOnly?: true;
 };
 
 function remember(
@@ -256,7 +266,7 @@ async function mergeWidenedSessions(
   if (byRank.size === 0) return;
   if (resolveJevApiKey() && await mergeJevKept(topic, byRank, candidates)) return;
   for (const [id, rec] of best) {
-    if (!candidates.has(id)) candidates.set(id, { ...rec, absorbed: 0 });
+    if (!candidates.has(id)) candidates.set(id, { ...rec, absorbed: 0, someWordsOnly: true });
   }
 }
 
@@ -383,19 +393,24 @@ export async function collectTopicResume(
     }
   }
 
+  // Certain hits first. By date alone, a newer session that shares one word with
+  // the topic would supply the handoff note and push a tagged session past the cap.
   const byRecency = [...merged.entries()].sort(
-    (a, b) => b[1].date.localeCompare(a[1].date) || b[0].localeCompare(a[0]),
+    (a, b) => Number(a[1].someWordsOnly ?? false) - Number(b[1].someWordsOnly ?? false)
+      || b[1].date.localeCompare(a[1].date) || b[0].localeCompare(a[0]),
   );
+  const certain = byRecency.filter(([, rec]) => !rec.someWordsOnly).length;
 
   // Cap by session, then render chronologically. Selecting the newest and
   // rendering newest-first are different things: the second would make a topic's
   // history read backwards to buy the same bound.
-  const sessionsMatched = byRecency.length;
   const keptRecords = byRecency.slice(0, Math.max(1, limit));
+  const sessionsMatched = certain > 0 ? Math.max(certain, keptRecords.length) : byRecency.length;
   const matchedEntries = keptRecords.reduce((n, [, rec]) => n + rec.absorbed, 0);
-  const rendered: TopicSessionHit[] = keptRecords
-    .reverse()
-    .map(([sessionId, { date, summaryRoot, batches, projectLabel: srcLabel }]) => {
+  const rendered: TopicSessionHit[] = [...keptRecords]
+    .sort((a, b) => a[1].date.localeCompare(b[1].date) || a[0].localeCompare(b[0]))
+    .map(([sessionId, { date, summaryRoot, batches, projectLabel: srcLabel, someWordsOnly }]) => {
+      const loose = someWordsOnly ? { someWordsOnly } : {};
       const projectTag = tagNeighbours ? (tagByLabel.get(srcLabel) ?? srcLabel) : '';
       const rollup = (summaryRoot.content ?? '').trim();
       if (rollup) {
@@ -406,6 +421,7 @@ export async function collectTopicResume(
           summary: truncateSummary(rollup, summaryRoot.id),
           source: 'rollup' as const,
           batchCount: batches.length,
+          ...loose,
         };
       }
       // 94 Summary roots in the live database are empty. Dropping those sessions
@@ -422,6 +438,7 @@ export async function collectTopicResume(
           .join('\n'),
         source: 'batches' as const,
         batchCount: ordered.length,
+        ...loose,
       };
     });
 
@@ -496,8 +513,9 @@ export function formatTopicResume(r: TopicResume): string {
       const from = s.source === 'batches'
         ? ` · no session summary, ${s.batchCount} ${s.batchCount === 1 ? 'batch' : 'batches'}`
         : '';
+      const loose = s.someWordsOnly ? ' · matches only some of the words' : '';
       const tag = s.projectTag ? `[${s.projectTag}] ` : '';
-      out.push(`▸ ${tag}${s.date.slice(0, 16).replace('T', ' ')} · ${s.sessionId}${from}`);
+      out.push(`▸ ${tag}${s.date.slice(0, 16).replace('T', ' ')} · ${s.sessionId}${loose}${from}`);
       if (s.summary) out.push(`  ${s.summary}`);
     }
   }
