@@ -120,15 +120,17 @@ describe('session-summary rollup via MCP', () => {
     );
   });
 
-  it('stops at the batch the chain fails on and still rolls up what was written', async () => {
+  it('stops after two failed batches in a row and still rolls up what was written', async () => {
     vi.spyOn(mcpClient, 'connectTimMcp').mockResolvedValue({ close: vi.fn() } as never);
     vi.spyOn(mcpClient, 'callTimTool')
       .mockResolvedValueOnce({ ...oneExchangeBatch, hasMore: true })
       .mockResolvedValueOnce({ id: 'written-1' })
       .mockResolvedValueOnce({ ...oneExchangeBatch, batchIndex: 2, hasMore: true })
+      .mockResolvedValueOnce({ ...oneExchangeBatch, batchIndex: 3, hasMore: true })
       .mockResolvedValueOnce({ id: 'summary-root' });
     vi.mocked(generateSummary.generateSummaryDetailed)
       .mockResolvedValueOnce({ text: '- summary', status: 'ok' })
+      .mockResolvedValueOnce({ text: generateSummary.FALLBACK_MARKER, status: 'failed' })
       .mockResolvedValueOnce({ text: generateSummary.FALLBACK_MARKER, status: 'failed' });
 
     expect(await runSummarizerLoop('sess-rollup')).toBe(1);
@@ -136,7 +138,9 @@ describe('session-summary rollup via MCP', () => {
       'tim_show_unsummarized',
       'tim_write_batch_summary',
       'tim_show_unsummarized',
+      'tim_show_unsummarized',
       'tim_rollup_session_summary',
     ]);
+    expect(vi.mocked(mcpClient.callTimTool).mock.calls[3]![2]).toEqual({ sessionId: 'sess-rollup', afterBatch: 2 });
   });
 });

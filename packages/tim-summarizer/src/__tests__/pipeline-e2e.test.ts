@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { TimStore, SessionManager, deriveCounters, foldBatchSummaries } from 'tim-store';
+import { TimStore, SessionManager, deriveCounters, deriveSessionCoverage, foldBatchSummaries } from 'tim-store';
 import { formatProjectOutput } from 'tim-mcp';
 import { loadConfig } from 'tim-core';
 import type { LoadProjectResult } from 'tim-store';
@@ -270,7 +270,7 @@ describe('pipeline e2e — edge cases', () => {
     vi.spyOn(mcpClient, 'callTimTool').mockImplementation(async (_client, tool, args) => {
       const a = args as Record<string, unknown>;
       if (tool === 'tim_show_unsummarized') {
-        return sessions.showUnsummarized(a.sessionId as string);
+        return sessions.showUnsummarized(a.sessionId as string, a.afterBatch as number | undefined);
       }
       if (tool === 'tim_write_batch_summary') {
         return sessions.writeBatchSummary(
@@ -305,7 +305,8 @@ describe('pipeline e2e — edge cases', () => {
   });
 
   it('all CLIs fail (nonexistent binary) → nothing stored, next run summarizes', async () => {
-    vi.mocked(loadConfig).mockReturnValueOnce({
+    const emptyChain = vi.mocked(loadConfig).getMockImplementation()!;
+    vi.mocked(loadConfig).mockReturnValue({
       dbPath: ':memory:',
       deviceId: 'test',
       summarizer: {
@@ -323,6 +324,7 @@ describe('pipeline e2e — edge cases', () => {
 
     const onDegraded = vi.fn();
     expect(await runSummarizerLoop(SESSION_ID, { onDegraded })).toBe(0);
+    vi.mocked(loadConfig).mockImplementation(emptyChain);
     expect(onDegraded).toHaveBeenCalledWith({ batchIndex: 1, status: 'failed' });
     expect(batchSummaryNodes((await store.loadProject(PROJECT_ID, { depth: 4 }))!)).toHaveLength(0);
 
@@ -332,6 +334,77 @@ describe('pipeline e2e — edge cases', () => {
     expect(await runSummarizerLoop(SESSION_ID)).toBe(1);
     detailed.mockRestore();
     expect(batchSummaryNodes((await store.loadProject(PROJECT_ID, { depth: 4 }))!)[0]!.content).toBe('- did x');
+  });
+
+  describe('batches that fail every time', () => {
+    let dbFile: string;
+    let fileStore: TimStore;
+
+    /** Eight batches of one exchange; the model fails for those listed in `bad`. */
+    async function run(bad: number[], runs: number): Promise<{ stored: number[]; calls: number[][] }> {
+      const detailed = vi.spyOn(generateSummaryModule, 'generateSummaryDetailed').mockImplementation(
+        async (batch, onError) => {
+          calls.at(-1)!.push(batch.batchIndex);
+          if (!bad.includes(batch.batchIndex)) return { text: `- did ${batch.batchIndex}`, status: 'ok' };
+          await onError?.('summarizer', `batch ${batch.batchIndex}: spawn E2BIG`);
+          return { text: '', status: 'failed' };
+        },
+      );
+      const calls: number[][] = [];
+      for (let i = 0; i < runs; i++) {
+        calls.push([]);
+        await runSummarizerLoop(SESSION_ID);
+      }
+      detailed.mockRestore();
+      const covered = (await deriveSessionCoverage(fileStore, SESSION_ID)).coveredRanges;
+      return { stored: covered.map(r => r.batchIndex), calls };
+    }
+
+    beforeEach(async () => {
+      // On disk: the loop opens the store itself to note a failed run.
+      dbFile = path.join(tmpCwd, 'tim.db');
+      vi.stubEnv('TIM_DB_PATH', dbFile);
+      fileStore = new TimStore(dbFile);
+      sessions = new SessionManager(fileStore);
+      await fileStore.createProject(PROJECT_ID);
+      await startSession(1);
+      for (let n = 1; n <= 8; n++) {
+        await sessions.logExchange(SESSION_ID, [
+          { role: 'user', content: `q${n}` },
+          { role: 'agent', content: `a${n}` },
+        ]);
+      }
+      mockMcpToStore(SESSION_ID);
+    });
+
+    afterEach(() => fileStore.close());
+
+    const failure = async () => (await fileStore.read(SESSION_ID))!.metadata.summary_failure;
+
+    it('one bad batch stays pending and does not block the later ones', async () => {
+      const { stored, calls } = await run([2], 1);
+      expect(calls).toEqual([[1, 2, 3, 4, 5, 6, 7, 8]]);
+      expect(stored).toEqual([1, 3, 4, 5, 6, 7, 8]);
+      expect((await sessions.showUnsummarized(SESSION_ID)).batchIndex).toBe(2);
+      expect(await failure()).toMatchObject({ error: expect.stringContaining('E2BIG') });
+    });
+
+    it('several bad batches in a row: the next run goes on behind them, the one after retries them', async () => {
+      const { stored, calls } = await run([2, 3], 3);
+      expect(calls).toEqual([[1, 2, 3], [4, 5, 6, 7, 8], [2, 3]]);
+      expect(stored).toEqual([1, 4, 5, 6, 7, 8]);
+      expect(await failure()).toMatchObject({ error: expect.stringContaining('E2BIG') });
+
+      const healed = await run([], 1);
+      expect(healed.stored).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(await failure()).toBeFalsy();
+    });
+
+    it('a dead chain is asked for two batches per run, not for the whole backlog', async () => {
+      const { stored, calls } = await run([1, 2, 3, 4, 5, 6, 7, 8], 1);
+      expect(calls).toEqual([[1, 2]]);
+      expect(stored).toEqual([]);
+    });
   });
 
   it('a reply without any summary text is a failure, not an empty summary', async () => {

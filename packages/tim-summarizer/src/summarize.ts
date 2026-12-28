@@ -13,6 +13,8 @@ import {
   isDegradedSummary,
   isSubstantiveSession,
   recordSummaryFailure,
+  readSummaryFailure,
+  type SummaryFailure,
   clearSummaryFailure,
   parseSessionSubstance,
 } from 'tim-store';
@@ -562,14 +564,28 @@ async function postSummarizerHandoff(sessionId: string): Promise<void> {
   }
 }
 
+/** What the previous run left behind; null when it went through or cannot be read. */
+async function previousFailure(sessionId: string): Promise<SummaryFailure | null> {
+  let store: TimStore | null = null;
+  try {
+    store = new TimStore(resolveDbPath());
+    const session = await store.read(store.resolveSessionAlias(sessionId));
+    return session ? readSummaryFailure(session.metadata) : null;
+  } catch {
+    return null;
+  } finally {
+    store?.close();
+  }
+}
+
 /** Leave the outcome on the session: doctor reports it and the next spawn backs off. */
-async function noteRunOutcome(sessionId: string, error: string | null): Promise<void> {
+async function noteRunOutcome(sessionId: string, error: string | null, resumeAfter: number): Promise<void> {
   let store: TimStore | null = null;
   try {
     store = new TimStore(resolveDbPath());
     const resolved = store.resolveSessionAlias(sessionId);
     if (error === null) await clearSummaryFailure(store, resolved);
-    else await recordSummaryFailure(store, resolved, error);
+    else await recordSummaryFailure(store, resolved, error, resumeAfter);
   } catch {
     /* best effort: the log has the failure too */
   } finally {
@@ -577,8 +593,11 @@ async function noteRunOutcome(sessionId: string, error: string | null): Promise<
   }
 }
 
+/** One bad batch must not block the later ones; two in a row look like a dead chain. */
+const MAX_FAILED_IN_A_ROW = 2;
+
 export interface SummarizerLoopOpts {
-  /** Called for the batch no model could summarize. Nothing is stored for it. */
+  /** Called for each batch no model could summarize. Nothing is stored for it. */
   onDegraded?: (info: { batchIndex: number; status: SummaryStatus }) => void;
 }
 
@@ -590,6 +609,10 @@ export async function runSummarizerLoop(
   let written = 0;
   let failure: string | null = null;
   let lastError: string | null = null;
+  // Batches up to this index are left out of this run; they stay pending.
+  let skipTo = 0;
+  let failedInARow = 0;
+  let resumeAfter = 0;
 
   const onMCPError = async (tool: string, error: string, stack?: string) => {
     lastError = `${tool}: ${error}`;
@@ -601,7 +624,23 @@ export async function runSummarizerLoop(
   };
 
   try {
-    let batch = await callTimTool<UnsummarizedBatch>(client, 'tim_show_unsummarized', { sessionId });
+    const nextBatch = () => callTimTool<UnsummarizedBatch>(client, 'tim_show_unsummarized', {
+      sessionId,
+      ...(skipTo > 0 && { afterBatch: skipTo }),
+    });
+    // The last run gave up at several bad batches in a row: go on behind them, or they
+    // would block the rest of the session. The run after this one tries them again.
+    const previous = await previousFailure(sessionId);
+    skipTo = previous?.resumeAfter ?? 0;
+    let batch = await nextBatch();
+    if (skipTo > 0) {
+      if (batch.exchanges.length > 0) {
+        failure = previous!.error;
+      } else {
+        skipTo = 0;
+        batch = await nextBatch();
+      }
+    }
     while (batch.exchanges.length > 0) {
       const { seqFrom, seqTo } = seqRange(batch);
       let summary: string;
@@ -618,21 +657,29 @@ export async function runSummarizerLoop(
           substance = 'none';
           appendSummarizerLog(`SKIP jev-trivial session=${sessionId} P(trivial)=${trivialP}`);
         } else {
+          lastError = null;
           const { text: raw, status } = await generateSummaryDetailed(batch, onMCPError);
           const extracted = extractTags(raw);
           substance = extracted.substance;
           summary = extracted.body;
           tags = extracted.tags.length > 0 ? extracted.tags : undefined;
           // Store nothing without a summary: stored text counts as coverage, and the
-          // exchanges would never be looked at again. Stop here, the next batch would
-          // meet the same dead chain.
+          // exchanges would never be looked at again.
           if (status !== 'ok' || !summary.trim() || isDegradedSummary(summary)) {
             const failed = status === 'ok' ? 'failed' : status;
             failure = status === 'no-chain' ? noChainHint()
               : status === 'ok' ? 'model reply held no summary text'
               : lastError ?? 'every summarizer CLI failed';
             opts.onDegraded?.({ batchIndex: batch.batchIndex, status: failed });
-            break;
+            failedInARow += 1;
+            skipTo = batch.batchIndex;
+            if (status === 'no-chain' || !batch.hasMore) break;
+            if (failedInARow >= MAX_FAILED_IN_A_ROW) {
+              resumeAfter = skipTo;
+              break;
+            }
+            batch = await nextBatch();
+            continue;
           }
         }
       }
@@ -647,11 +694,12 @@ export async function runSummarizerLoop(
         ...(substance && { substance }),
       });
       written += 1;
+      failedInARow = 0;
       if (!batch.hasMore) break;
-      batch = await callTimTool<UnsummarizedBatch>(client, 'tim_show_unsummarized', { sessionId });
+      batch = await nextBatch();
     }
   } finally {
-    if (failure !== null || written > 0) await noteRunOutcome(sessionId, failure);
+    if (failure !== null || written > 0) await noteRunOutcome(sessionId, failure, resumeAfter);
     // A failed run without a new batch has nothing to condense, and folding would
     // replace an earlier condensed rollup.
     if (failure === null || written > 0) try {
@@ -730,10 +778,10 @@ async function main(): Promise<void> {
     });
     console.error(`tim-summarizer: wrote ${count} batch summary(ies) for ${sessionId}`);
     if (degraded.length > 0) {
-      // Exit 2 = no model answered, exchanges stay pending — distinguishable from
+      // Exit 2 = no model answered for a batch, its exchanges stay pending — distinguishable from
       // success (0) and from a hard failure (1). Run `tim doctor` for the cause.
       console.error(
-        `tim-summarizer: no summary for the next batch (${degraded.join(', ')}), ` +
+        `tim-summarizer: no summary for ${degraded.length} batch(es) (${degraded.join(', ')}), ` +
           `exchanges stay pending — run 'tim doctor'`,
       );
       process.exit(2);

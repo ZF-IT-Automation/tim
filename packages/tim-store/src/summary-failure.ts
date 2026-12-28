@@ -3,6 +3,8 @@ import type { TimStore } from './store.js';
 export interface SummaryFailure {
   at: string;
   error: string;
+  /** Last batch index the run gave up at; the next run goes on behind it. 0 = start at the oldest. */
+  resumeAfter: number;
 }
 
 /** Pause after a failed run, so a dead model chain is not called again on every turn. */
@@ -28,18 +30,27 @@ export function isDegradedSummary(text: string | null | undefined): boolean {
 export function readSummaryFailure(metadata: Record<string, unknown>): SummaryFailure | null {
   const raw = metadata.summary_failure;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { at, error } = raw as { at?: unknown; error?: unknown };
+  const { at, error, resumeAfter } = raw as Record<string, unknown>;
   if (typeof at !== 'string' || !Number.isFinite(Date.parse(at))) return null;
-  return { at, error: typeof error === 'string' ? error : '' };
+  return {
+    at,
+    error: typeof error === 'string' ? error : '',
+    resumeAfter: typeof resumeAfter === 'number' && resumeAfter > 0 ? resumeAfter : 0,
+  };
 }
 
-export async function recordSummaryFailure(store: TimStore, sessionId: string, error: string): Promise<void> {
+export async function recordSummaryFailure(
+  store: TimStore,
+  sessionId: string,
+  error: string,
+  resumeAfter = 0,
+): Promise<void> {
   const session = await store.read(sessionId);
   if (!session || session.metadata.kind !== 'session') return;
   // stdout of a failed CLI can repeat the transcript; the full text is in the log.
   const line = error.split(' stdout=')[0]!.replace(/\s+/g, ' ').trim().slice(0, ERROR_MAX_CHARS);
   await store.update(sessionId, {
-    metadata: { summary_failure: { at: new Date().toISOString(), error: line } },
+    metadata: { summary_failure: { at: new Date().toISOString(), error: line, resumeAfter } },
   });
 }
 

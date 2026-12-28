@@ -44,7 +44,7 @@ interface MemoryHealthReport {
 
 **Partial sessions:** A batch summary does not imply full coverage. Exchanges logged after a partial summary remain `pending` even when a summary node exists.
 
-**Failed model chain:** When no model answers, the summarizer stores nothing. The exchanges stay pending, the session carries `metadata.summary_failure` (`at`, `error`) until a batch succeeds, and no new run starts for that session for 15 minutes. The idle sweep gives up after three failed runs and tries again after six hours or when the session grows. Until then the exchanges are listed under `waiting`, not as covered. The error text of a secret session is withheld.
+**Failed model chain:** When no model answers, the summarizer stores nothing. The exchanges stay pending, the session carries `metadata.summary_failure` (`at`, `error`, `resumeAfter`) until a batch succeeds, and no new run starts for that session for 15 minutes. One batch that no model can summarize does not block the later ones: the run goes on with the next batch and stops after two failures in a row. The next run then continues behind those two (`resumeAfter`), and the run after that tries them again. The idle sweep gives up after three failed runs and tries again after six hours or when the session grows. Until then the exchanges are listed under `waiting`, not as covered. The error text of a secret session is withheld.
 
 **Degraded text from older versions:** A stored raw transcript (`Batch N (M exchanges)…` / `Prior themes: …`) or a `[ALL SUMMARIZER CLIs FAILED` marker does **not** establish coverage. The next run replaces it.
 

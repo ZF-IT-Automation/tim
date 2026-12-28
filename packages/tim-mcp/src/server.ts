@@ -535,6 +535,7 @@ const TimSessionResumeSchema = z.object({
 
 const TimShowUnsummarizedSchema = z.object({
   sessionId: z.string(),
+  afterBatch: z.number().int().nonnegative().optional(),
 });
 
 const TimWriteBatchSummarySchema = z.object({
@@ -3777,8 +3778,8 @@ export function createMcpServer(
         }
 
         case 'tim_show_unsummarized': {
-          const { sessionId } = TimShowUnsummarizedSchema.parse(args);
-          const batch = await getSessions().showUnsummarized(sessionId);
+          const { sessionId, afterBatch } = TimShowUnsummarizedSchema.parse(args);
+          const batch = await getSessions().showUnsummarized(sessionId, afterBatch);
           return {
             content: [{ type: 'text', text: formatToolResponse(batch) }],
           };

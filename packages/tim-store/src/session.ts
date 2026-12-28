@@ -533,7 +533,8 @@ export class SessionManager {
     });
   }
 
-  async showUnsummarized(sessionId: string): Promise<UnsummarizedBatch> {
+  /** `afterBatch` skips uncovered batches up to that index: a batch no model could summarize must not block later ones. */
+  async showUnsummarized(sessionId: string, afterBatch = 0): Promise<UnsummarizedBatch> {
     sessionId = this.store.resolveSessionAlias(sessionId);
     const session = await this.store.read(sessionId);
     if (!session || session.metadata.kind !== KIND_SESSION) {
@@ -560,6 +561,7 @@ export class SessionManager {
     let seqFloor = 0;
     for (const batchNode of exchangeBatches) {
       const batchIdx = Number(batchNode.metadata.batch_index);
+      if (batchIdx <= afterBatch) continue;
       const summary = summaryByIndex.get(batchIdx);
       const users = (await this.store.getChildrenBySeq(batchNode.id)).filter(
         u => u.metadata.role === 'user',
