@@ -546,8 +546,8 @@ use --force to override (NOT recommended unless you know what you are doing)
 The snapshot is checked first (`quick_check`); a damaged one stops the restore
 before anything changes. The live DB is then copied to
 `~/.tim/snapshots/pre-restore-<ms>.db`, including writes still in its WAL, and that
-copy is checked too. If it cannot be made, the restore stops and the live DB stays
-as it was. To undo a restore: `tim restore --force --from <that file>`. A live DB
+copy is checked too. If it cannot be made, for example because another program has the
+DB locked, the restore stops and the live DB stays as it was. To undo a restore: `tim restore --force --from <that file>`. A live DB
 that is itself damaged is kept byte for byte (`.db` and `.db-wal`) instead. The copy
 is skipped, with a warning, when it would leave less than 1 GB free or the live DB
 is over 512 MB and over four times the size of the snapshot.

@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { spawn } from 'child_process';
+import { once } from 'events';
 
 // restore runs scripts/tim-mcp-stop.sh, which kills every tim-mcp on the
 // machine. No script and no pgrep may really run from here.
@@ -141,6 +143,47 @@ describe('tim restore safety copy', () => {
     expect(liveBytes()).toEqual(before);
     expect(titles(dbPath)).toHaveLength(21);
   });
+
+  // The backup API reports success, with nothing copied, when it meets a lock.
+  it.each([
+    ['WAL with an exclusive locking mode', 'WAL', "db.pragma('locking_mode = EXCLUSIVE'); insert()"],
+    ['a rollback journal with an exclusive transaction', 'DELETE', "insert(); db.exec('BEGIN EXCLUSIVE')"],
+  ])('leaves the live database unchanged when another process locks it: %s', async (_name, mode, lock) => {
+    const db = new Database(dbPath);
+    db.pragma(`journal_mode = ${mode}`);
+    db.exec("CREATE TABLE entries (title TEXT); INSERT INTO entries VALUES ('before')");
+    db.close();
+    fs.copyFileSync(dbPath, snapshot);
+    const holder = spawn(
+      process.execPath,
+      [
+        '-e',
+        `const db = new (require(${JSON.stringify(require.resolve('better-sqlite3'))}))(process.argv[1]);
+         const insert = () => db.exec("INSERT INTO entries VALUES ('later')");
+         ${lock};
+         console.log('locked');
+         setInterval(() => {}, 1000);`,
+        dbPath,
+      ],
+      { stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    try {
+      await once(holder.stdout!, 'data');
+      const before = fs.readFileSync(dbPath);
+
+      await expect(restore()).rejects.toThrow('exit 1');
+
+      expect(output.join('\n')).toMatch(/cannot create safety copy: database is locked/);
+      expect(output.join('\n')).not.toMatch(/safety copy written/);
+      expect(safetyCopies()).toEqual([]);
+      expect(fs.readFileSync(dbPath)).toEqual(before);
+    } finally {
+      const exited = once(holder, 'exit');
+      holder.kill('SIGKILL');
+      await exited;
+    }
+    expect(titles(dbPath)).toEqual(['before', 'later']);
+  }, 30_000);
 
   it('still restores over a damaged live database and keeps its files', async () => {
     liveWithUncheckpointedWal();

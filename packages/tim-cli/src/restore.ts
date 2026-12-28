@@ -129,7 +129,13 @@ async function writeSafetyCopy(dbPath: string, target: string): Promise<string |
     fs.closeSync(fs.openSync(target, 'wx', fs.statSync(dbPath).mode & 0o777));
     const live = new Database(dbPath, { readonly: true, fileMustExist: true });
     try {
-      await live.backup(target);
+      // backup() swallows SQLITE_BUSY and resolves with nothing copied when another
+      // process has the database locked. A read throws instead, and the transaction
+      // keeps such a lock out until the copy is done.
+      live.exec('BEGIN');
+      live.prepare('SELECT count(*) FROM sqlite_master').get();
+      const { totalPages } = await live.backup(target);
+      if (!totalPages) throw new Error('nothing was copied');
     } finally {
       live.close();
     }
