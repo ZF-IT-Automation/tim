@@ -78,6 +78,7 @@ import { runReleaseCheck } from './release-check.js';
 import { cmdMigrateFromHmem } from './migrate-from-hmem.js';
 import { cmdSetupAgent } from './setup-agent.js';
 import { cmdViewer } from './viewer.js';
+import { exitOnDamagedDb } from 'tim-mcp';
 import { cmdOpenWork, cmdRead } from './open-work.js';
 import { NEW_PROJECT_ALIASES, MissingOptionValueError, hasBooleanFlag, parseArgs, valueOptionsFor } from './args.js';
 import { agentSessionStartEnvelope, promptSubmitEnvelope, sessionStartEnvelope, readJsonStdin } from './claude-hook-io.js';
@@ -1518,6 +1519,9 @@ async function main() {
     printCommandHelp(cmd, rest[0]);
     return;
   }
+
+  // Every command but the one that repairs it.
+  if (cmd !== 'restore') exitOnDamagedDb();
 
   switch (cmd) {
     case 'init':

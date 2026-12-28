@@ -29,6 +29,7 @@ All notable changes to TIM are documented in this file.
 - **`tim doctor`, `tim_doctor` and `tim_health` show the backlog** — how many exchanges wait after a failed summarizer run, since when, and the last error. Sessions the idle sweep gave up on are included; they used to read as fully covered.
 - **Raw transcripts that older versions stored as summaries are replaced** — they no longer count as coverage, and the idle sweep summarizes those sessions again, at most three per pass. Expect extra model calls after the update if your chain was down for a while.
 - **`tim restore` keeps recent writes in its safety copy** — the copy made before the database is replaced (`~/.tim/snapshots/pre-restore-<ms>.db`) now includes what is still in the write-ahead log, and it is checked. If it cannot be made, for example because another program has the database locked, restore stops and changes nothing.
+- **`tim restore` starts on a database with a damaged header** — every command, `tim restore` included, ended with a message that told you to run `tim restore`. All other commands and the MCP server still stop with that message.
 - **`tim restore` checks the snapshot first** — a damaged one is refused before any server is stopped. A snapshot in a read-only folder is refused too, because SQLite needs a writable one: copy it first. A live database that is itself damaged is kept byte for byte next to the snapshots.
 
 ### Secret entries stay hidden (2026-12-22)

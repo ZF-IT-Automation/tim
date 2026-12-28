@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { once } from 'events';
 
 // restore runs scripts/tim-mcp-stop.sh, which kills every tim-mcp on the
@@ -198,5 +198,19 @@ describe('tim restore safety copy', () => {
     expect(fs.readFileSync(copy)).toEqual(broken);
     expect(fs.readFileSync(`${copy}-wal`, 'utf8')).toBe('leftover wal');
     expect(output.join('\n')).toContain(copy);
+  });
+
+  // `--list` only: it ends before the stop script, which would run for real in a child process.
+  it('starts on the damaged database that every other command sends to it', () => {
+    fs.writeFileSync(dbPath, 'not a database any more');
+    const cli = (...args: string[]) =>
+      spawnSync(process.execPath, [path.resolve(__dirname, '../../dist/cli.js'), ...args], { encoding: 'utf8' });
+
+    const doctor = cli('doctor');
+    expect(doctor.status).toBe(1);
+    expect(doctor.stderr).toContain("then 'tim restore'");
+    const list = cli('restore', '--list');
+    expect(list.stderr).not.toContain('FATAL');
+    expect(list.status).toBe(0);
   });
 });

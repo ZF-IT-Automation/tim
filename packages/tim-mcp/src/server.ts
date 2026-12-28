@@ -1980,29 +1980,31 @@ const DB_PATH = process.env.TIM_DB_PATH || loadConfig().dbPath || process.env.HO
 // - the HTTP endpoint (/mcp) is the cross-process path; stdio is for
 //   in-process use (e.g. tests, tim-summarizer child processes)
 
-if (!CLI.http) {
-  // Binary-write guard: refuse to start if DB is not a valid SQLite file.
-  if (!process.env.HERMES_SKIP_DB_GUARD && fs.existsSync(DB_PATH)) {
-    try {
-      const fd = fs.openSync(DB_PATH, 'r');
-      const header = Buffer.alloc(16);
-      fs.readSync(fd, header, 0, 16, 0);
-      fs.closeSync(fd);
-      if (header.toString('utf8', 0, 15) !== 'SQLite format 3') {
-        const msg = `FATAL: ${DB_PATH} is not a valid SQLite database (header corruption).\n` +
-          `This can happen from accidental binary edits, disk-full mid-write, or OOM kills.\n` +
-          `To recover: run \'tim restore --list\' to see available snapshots, then \'tim restore\'.\n` +
-          `If you are certain the file is valid, set HERMES_SKIP_DB_GUARD=1 to bypass this check.`;
-        console.error(msg);
-        process.exit(1);
-      }
-    } catch (e: any) {
-      console.error(`FATAL: cannot read DB header: ${e.message}`);
-      if (!process.env.HERMES_SKIP_DB_GUARD) process.exit(1);
+/**
+ * Binary-write guard: exit with the way out when the DB is not a valid SQLite file.
+ * A function, not import-time code: the CLI imports this module, and `tim restore`,
+ * which the message names, has to start on exactly such a file.
+ */
+export function exitOnDamagedDb(): void {
+  if (process.env.HERMES_SKIP_DB_GUARD || !fs.existsSync(DB_PATH)) return;
+  try {
+    const fd = fs.openSync(DB_PATH, 'r');
+    const header = Buffer.alloc(16);
+    fs.readSync(fd, header, 0, 16, 0);
+    fs.closeSync(fd);
+    if (header.toString('utf8', 0, 15) !== 'SQLite format 3') {
+      const msg = `FATAL: ${DB_PATH} is not a valid SQLite database (header corruption).\n` +
+        `This can happen from accidental binary edits, disk-full mid-write, or OOM kills.\n` +
+        `To recover: run \'tim restore --list\' to see available snapshots, then \'tim restore\'.\n` +
+        `If you are certain the file is valid, set HERMES_SKIP_DB_GUARD=1 to bypass this check.`;
+      console.error(msg);
+      process.exit(1);
     }
+  } catch (e: any) {
+    console.error(`FATAL: cannot read DB header: ${e.message}`);
+    process.exit(1);
   }
 }
-
 
 let store: TimStore;
 let sessions: SessionManager;
@@ -4309,6 +4311,7 @@ export async function startServer(): Promise<void> {
     return;
   }
 
+  exitOnDamagedDb();
   await startProcess();
   // Both eras on one pipe: a client that opens with `initialize` is served as
   // before, a 2026-07-28 client gets server/discover and stateless requests.
