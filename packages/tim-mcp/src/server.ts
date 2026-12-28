@@ -83,7 +83,7 @@ import { handleTimRemember } from './remember-handler.js';
 import { buildInboxFallbackGuidance } from './session-guidance.js';
 import { formatResumeList, formatResumePayload } from './resume-output.js';
 import { runAutoInit } from './auto-init.js';
-import { applyArgAliases, explainMissingParams } from './arg-aliases.js';
+import { applyArgAliases, explainMissingParams, explainUnknownParams } from './arg-aliases.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -2152,6 +2152,15 @@ async function writeEntry(
     writeOpts.parentId = sr.id;
   }
 
+  // projectId alone names no section; the entry used to land outside every project.
+  if (!writeOpts.parentId && !parentTitle && projectId) {
+    return {
+      ok: false,
+      message: `projectId alone does not place an entry: pass where:"${projectId}/<Section>", ` +
+        `e.g. where:"${projectId}/Decisions". The entry was not written.`,
+    };
+  }
+
   if (!writeOpts.parentId && parentTitle) {
     if (!projectId) {
       return { ok: false, message: 'projectId required when using parentTitle' };
@@ -2558,13 +2567,18 @@ export function createMcpServer(
     const s = getStore();
     const { name, arguments: rawArgs } = request.params;
     const args = applyArgAliases(name, rawArgs);
-    scheduleAutoSync(name, s);
     // The summarizer reads whole sessions through these two; blanked turns would break its run.
     const readsSessions = name === 'tim_show_unsummarized' || name === 'tim_show_all_unsummarized';
     const formatToolResponse = (payload: unknown) =>
       formatPayload(readsSessions ? payload : maskSecretEntries(s, payload));
 
     try {
+      // Thrown, so the refusal is logged below: that log is where aliases come from.
+      const def = TOOL_DEFS.find(d => d.name === name);
+      const unknownParams = def && explainUnknownParams(name, def.schema, args);
+      if (unknownParams) throw new Error(unknownParams);
+      scheduleAutoSync(name, s);
+
       switch (name) {
         case 'tim_read': {
           const {

@@ -206,7 +206,6 @@ async function captureTexts({ dist, dbPath, home, project }) {
     const loadText = await client.callTool('tim_load_project', {
       label: project,
       bind: false,
-      cwd: HOOK_CWD,
     });
     const structureRaw = await client.callTool('tim_project_structure', { label: project });
     const structure = JSON.parse(structureRaw);

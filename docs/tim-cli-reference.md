@@ -974,8 +974,8 @@ Again, search is primarily an MCP tool, but you can use `tim doctor` and
 tim stats | jq '.topTags'
 
 # Use the MCP tools via a configured client:
-#   tim_search(query="bug fix", project="P0062")
-#   tim_search(tags=["#exchange"], limit=10)
+#   tim_search(query="bug fix", root="P0062")
+#   tim_search(tag="#exchange", topK=10)
 ```
 
 ### How to write a new entry
