@@ -62,7 +62,7 @@ export {
   type ClaudeStopResult,
 } from './claude-stop.js';
 
-export { ensureHookSession } from './hook-session.js';
+export { ensureHookSession, findHookMarker } from './hook-session.js';
 
 export {
   runCodexNotify,
