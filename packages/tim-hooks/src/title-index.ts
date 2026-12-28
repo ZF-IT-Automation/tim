@@ -32,6 +32,9 @@ const visible = (alias: string): string =>
   `${alias}.tombstoned_at IS NULL AND ${alias}.irrelevant = 0
    AND COALESCE(json_extract(${alias}.metadata, '$.secret'), 0) NOT IN (1, '1')`;
 
+/** "[superseded …]" at the start of a title marks an entry kept for history; the brief's rules skip it too. */
+const notRetired = (alias: string): string => `trim(${alias}.title) NOT LIKE '[superseded%'`;
+
 function clipTitle(title: string): string {
   const line = title.replace(/\s+/g, ' ').trim();
   if (line.length <= TITLE_MAX_CHARS) return line;
@@ -68,14 +71,14 @@ export function collectTitleIndex(store: TimStore, projectLabel: string): TitleG
           AND lower(s.title) IN ('decisions', 'usage', 'learnings', 'bugs')))
       UNION
       SELECT c.id, sec.grp FROM sec CROSS JOIN entries c ON c.parent_id = sec.id
-      WHERE json_extract(c.metadata, '$.kind') = 'section' AND ${visible('c')}
+      WHERE json_extract(c.metadata, '$.kind') = 'section' AND ${visible('c')} AND ${notRetired('c')}
     )
     SELECT sec.grp AS grp, e.title AS title,
       ${patterns.length > 0 ? 'e.content' : "''"} AS content,
       CASE WHEN sec.grp = 'Open bugs' THEN e.metadata END AS bug
     FROM sec CROSS JOIN entries e ON e.parent_id = sec.id
     WHERE COALESCE(json_extract(e.metadata, '$.kind'), '') <> 'section' AND ${visible('e')}
-      AND trim(e.title) <> ''
+      AND trim(e.title) <> '' AND ${notRetired('e')}
       AND (json_type(e.metadata, '$.temporal') IS NULL OR (1 ${buildTemporalEligibilitySql(now, 'e')}))
     ORDER BY e.updated_at DESC, e.id DESC
   `).raw().all({ label: projectLabel }, ...temporalEligibilityParams(now)) as Array<

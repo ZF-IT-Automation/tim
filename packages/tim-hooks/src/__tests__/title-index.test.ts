@@ -100,6 +100,30 @@ describe('title index of the start text', () => {
     expect(names()).toEqual({ 'Global rules': ['Answer in German'], Decisions: ['Use SQLite'] });
   });
 
+  it('leaves out entries retired by a "[superseded ...]" title, which are not binding', async () => {
+    const inbox = await store.createProject('P0000', { content: 'Inbox' });
+    const globalRules = await store.write('Rules', { parentId: inbox.id, metadata: { kind: 'section' } });
+    await add(globalRules.id, '[superseded by x] Always answer in English');
+    await add('Rules', '[superseded 2026-11-02] Always deploy on Friday');
+    await add('Decisions', '[Superseded by the ledger] Prices are floats');
+    const retired = await add('Rules', '[superseded] Old team', { kind: 'section' });
+    await add(retired.id, 'Below a retired section');
+    expect(collectTitleIndex(store, LABEL)).toEqual([]);
+
+    await add(globalRules.id, 'Answer in German');
+    await add('Rules', 'Never deploy on Friday');
+    // Only a leading marker retires an entry.
+    await add('Rules', 'Mark old rules with [superseded by ...]');
+    expect(names()).toEqual({
+      Rules: expect.arrayContaining(['Never deploy on Friday', 'Mark old rules with [superseded by ...]']),
+      'Global rules': ['Answer in German'],
+    });
+    const text = await start();
+    expect(text).toContain('\nRules (2):\n');
+    expect(text).toContain('\nGlobal rules (1):\n');
+    expect(text).not.toContain('[superseded 2026');
+  });
+
   it('states the project, then the index, then offers tim_load_project without an order', async () => {
     await add('Decisions', 'Use SQLite');
     await add('Tasks', 'Ship it', { task: { status: 'todo' } });
