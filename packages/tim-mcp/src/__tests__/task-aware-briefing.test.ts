@@ -438,7 +438,7 @@ describe('task-aware briefing MCP contract', () => {
 
     const resp = await client.callTool('tim_preview_briefing', { project: 'P9004' });
     const text = resp.result!.content[0].text;
-    expect(text).toContain('── directive (what a start hook emits) ──');
+    expect(text).toContain('── directive ──');
     expect(text).not.toMatch(/preview-directive: omitted \(token budget\)/);
     expect(estimateTextTokens(text)).toBeLessThanOrEqual(9000);
   });
@@ -449,7 +449,7 @@ describe('task-aware briefing MCP contract', () => {
       maxTokens: 0,
     });
     const text = resp.result!.content[0].text;
-    expect(text).not.toContain('── directive (what a start hook emits) ──');
+    expect(text).not.toContain('── directive ──');
   });
 });
 

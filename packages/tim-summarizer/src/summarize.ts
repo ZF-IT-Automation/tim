@@ -580,8 +580,9 @@ async function previousFailure(sessionId: string): Promise<SummaryFailure | null
 
 /** Leave the outcome on the session: doctor reports it and the next spawn backs off. */
 async function noteRunOutcome(sessionId: string, error: string | null, resumeAfter: number, at?: string): Promise<void> {
-  // The sweep starts several summarizers at once, and the busy timeout does not cover every
-  // lock. A mark that stays by mistake reports a working chain as failing.
+  // The sweep starts several summarizers at once. An update reads before it writes, and SQLite
+  // refuses that step at once instead of waiting out the busy timeout: try for ten seconds.
+  // A mark that stays by mistake reports a working chain as failing.
   for (let attempt = 1; ; attempt++) {
     let store: TimStore | null = null;
     try {
@@ -592,14 +593,14 @@ async function noteRunOutcome(sessionId: string, error: string | null, resumeAft
       return;
     } catch (err) {
       const busy = (err as { code?: string }).code?.startsWith('SQLITE_BUSY');
-      if (!busy || attempt === 5) {
+      if (!busy || attempt === 20) {
         appendSummarizerLog(`outcome not noted session=${sessionId}: ${(err as Error).message}`);
         return;
       }
     } finally {
       store?.close();
     }
-    await new Promise(resolve => setTimeout(resolve, 200 * attempt));
+    await new Promise(resolve => setTimeout(resolve, 500));
   }
 }
 

@@ -59,7 +59,7 @@ Pass one of these to `tim_update({ id: "<id>", … })`:
   root: "all", with: "<word for the step>" })`, then `what: "errors"`; an empty list means nothing recorded, not safe
 - what earlier sessions did on a subject: the tim-continue skill
 
-`tim_search` takes any word and ranks entries matching more and rarer words first: put 8-16 words into one query, the
+`tim_search` takes any word and ranks entries matching more and rarer words first, recorded chat turns last: put 8-16 words into one query, the
 terms the entry would use, synonyms, English and the human's language. Words match whole; `cach*` covers `cache` and
 `caching`. To narrow: `"exact phrase"`, `word1 AND word2`, `title:word`, `tags:word`. Late hits may share one word only:
 judge them by their text. Without `root` it covers all projects. No fitting hit → other words once, then the section read.

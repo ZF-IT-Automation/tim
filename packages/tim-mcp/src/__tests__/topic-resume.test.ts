@@ -529,13 +529,18 @@ describe('tim_resume_topic Jev relevance filter', () => {
     // One word every session carries is a certain hit: whole history, nothing left out.
     const whole = await collectTopicResume(store, 'P0084', 'server');
     expect(whole.sessions).toHaveLength(9);
-    expect(formatTopicResume(whole)).not.toMatch(/share some of the words|still wait/);
+    expect(formatTopicResume(whole)).not.toMatch(/share some of the words|without a summary/);
 
     await store.update('s-3', {
       metadata: { summary_failure: { at: '2026-06-04T10:00:00.000Z', error: 'x', resumeAfter: 0 } },
     });
-    expect(formatTopicResume(await collectTopicResume(store, 'P0084', 'frobnicator')))
-      .toMatch(/none mentions it\. 1 session of P0084 still waits for a summary/);
+    const nothing = async () => formatTopicResume(await collectTopicResume(store, 'P0084', 'frobnicator'));
+    // A mark without open turns is stale: tim_doctor reports nothing either.
+    expect(await nothing()).toMatch(/none mentions it\.$/);
+    for (const content of ['covered by the seeded range', 'open question']) {
+      await sessions.logExchange('s-3', [{ role: 'user', content }, { role: 'agent', content: 'answer' }]);
+    }
+    expect(await nothing()).toMatch(/none mentions it\. 1 session has turns without a summary/);
   });
 
   it('judges at most 48 widened sessions, newest first, in one parallel round', async () => {

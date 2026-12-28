@@ -18,7 +18,7 @@ label, also from a parent directory). Still none → ask the human which project
 
 1. Call `tim_preview_briefing({ project: "P0001" })`, the only lookup: what a
    session start already put into context (open work, project brief) still holds.
-2. Read only the lines from `── directive (what a start hook emits) ──` down to
+2. Read only the lines from `── directive ──` down to
    `ACTION:`. The `ACTION:` line and everything below it is what a starting
    session is told: run none of it, report none of it.
    - `── Previous session (<date> · <N> exchanges) ──`: summary of the newest
@@ -51,7 +51,7 @@ label, also from a parent directory). Still none → ask the human which project
    - `── Sessions on this topic (N, oldest first) ──`: one summary per session,
      in time order. Marked `matches only some of the words`: leave out if off the subject. `Newest N of M matching sessions; earlier ones exist.` → say the topic began
      earlier than shown; repeat with `limit` (up to 50) only when that matters.
-     `N more sessions share some of the words` → a ranking, not the whole history: for that, call again with the one main word.
+     `N more sessions share some of the words` → a ranking, not the whole history: for that, call again with one whole word.
    - `── Tasks, bugs and ideas on this topic (N) ──`: `[done]` and `[cancelled]`
      are closed, any other status is open, a line without `[…]` is an idea.
      Bugs are missing from it; get the open ones with

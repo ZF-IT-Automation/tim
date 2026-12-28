@@ -23,6 +23,7 @@ import {
   KIND_BATCH,
   KIND_SESSION,
   KIND_SUMMARY_ROOT,
+  deriveSessionCoverage,
   interfacesPointerLine,
   listRelatedProjects,
   projectDisplayNameFromEntry,
@@ -103,7 +104,7 @@ export interface TopicResume {
   newest?: { sessionId: string; date: string; handoffNote?: string; rawTurns: string[] };
   /** Sessions that share some words but ranked too low to show; 0 beside certain hits. */
   rankedLeftOut: number;
-  /** Sessions of the project without a summary because the summarizer failed: this view cannot find them. */
+  /** Sessions with turns no summary covers because the summarizer failed: this view may miss them. */
   waitingForSummary: number;
   /** Total entries matched, including the kinds this view does not render. */
   otherHits: number;
@@ -483,25 +484,28 @@ export async function collectTopicResume(
     work,
     newest,
     rankedLeftOut: certain > 0 ? 0 : gatheredByLabel.reduce((n, g) => n + g.leftOut, 0),
-    waitingForSummary: countWaitingSessions(store, projectLabel),
+    waitingForSummary: await countWaitingSessions(store, projectLabels),
     otherHits: hits.length,
   };
 }
 
-/** Sessions the summarizer failed on, by the mark it leaves (tim-store summary-failure.ts). */
-function countWaitingSessions(store: TimStore, projectLabel: string): number {
-  return (store.getDb().prepare(`
-    SELECT COUNT(*) AS n FROM entries
-    WHERE json_extract(metadata, '$.kind') = 'session' AND json_extract(metadata, '$.project_ref') = ?
-      AND json_type(metadata, '$.summary_failure') = 'object' AND tombstoned_at IS NULL
-  `).get(projectLabel) as { n: number }).n;
+/** The sessions tim_doctor reports as waiting: a failure mark and turns no summary covers. */
+async function countWaitingSessions(store: TimStore, projectLabels: string[]): Promise<number> {
+  const marked = store.getDb().prepare(`
+    SELECT id FROM entries
+    WHERE json_extract(metadata, '$.kind') = ? AND json_type(metadata, '$.summary_failure') = 'object'
+      AND json_extract(metadata, '$.project_ref') IN (${projectLabels.map(() => '?').join(', ')})
+      AND irrelevant = 0 AND tombstoned_at IS NULL
+  `).all(KIND_SESSION, ...projectLabels) as { id: string }[];
+  const coverage = await Promise.all(marked.map(({ id }) => deriveSessionCoverage(store, id)));
+  return coverage.filter(c => c.uncovered.length > 0).length;
 }
 
 function waitingLine(r: TopicResume): string {
   if (r.waitingForSummary === 0) return '';
   const n = r.waitingForSummary;
-  return `${n} ${n === 1 ? 'session' : 'sessions'} of ${r.projectLabel} still ${n === 1 ? 'waits' : 'wait'} for a summary ` +
-    `(the summarizer failed, see tim_doctor) and cannot show up here; tim_search also finds their turns.`;
+  return `${n} ${n === 1 ? 'session has' : 'sessions have'} turns without a summary (the summarizer failed, ` +
+    `see tim_doctor). This view may miss them; tim_search finds turns too.`;
 }
 
 export function formatTopicResume(r: TopicResume): string {
@@ -549,7 +553,7 @@ export function formatTopicResume(r: TopicResume): string {
     // Without a certain hit the list is a ranking, not a history: say so, and how to get one.
     out.push(
       `${r.rankedLeftOut} more ${r.rankedLeftOut === 1 ? 'session shares' : 'sessions share'} some of the words. ` +
-      `For the whole history of a subject, call again with its one main word or tag.`,
+      `For the whole history of a subject, call again with one whole word (no prefix*) or its tag.`,
     );
   }
   const waiting = waitingLine(r);

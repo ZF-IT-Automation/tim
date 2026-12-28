@@ -811,7 +811,7 @@ export const TOOL_DEFS: Array<{
   {
     name: 'tim_search',
     description: 'Full-text search over TIM entries. Any word may match; entries matching more and rarer ' +
-      'words rank first, so extra words never hide a hit. There are no synonyms and no stemming: put 8-16 words into ' +
+      'words rank first and recorded chat turns last, so extra words never hide a hit. There are no synonyms and no stemming: put 8-16 words into ' +
       'ONE query, the terms the entry itself would use, in the user\'s language AND English ("restore Wiederherstellung ' +
       'backup snapshot kaputt corrupt"). To narrow: "quoted phrase", word1 AND word2, title:word, tags:word; prefix* ' +
       'covers word forms. For a known label use tim_read directly. Pass tag without query for a pure tag lookup: ' +
@@ -3726,7 +3726,7 @@ export function createMcpServer(
               id: 'preview-directive',
               priority: BRIEFING_PRIORITY.header,
               order: 10,
-              lines: ['', '── directive (what a start hook emits) ──', preview.directive],
+              lines: ['', '── directive ──', preview.directive],
             },
             {
               id: 'preview-briefing',
