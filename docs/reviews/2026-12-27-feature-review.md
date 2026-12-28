@@ -4,6 +4,24 @@ Commit `352e67a`. Auftrag: für jedes Feature entscheiden, ob es bleibt, besser 
 Elf Teilprüfungen mit eigenen Läufen und Prototypen, dazu drei Vergleichsmessungen. Am Produktcode wurde nichts geändert.
 Sicherheitsbefunde stehen nicht hier, weil das Repo öffentlich ist. Sie gingen direkt an den Eigentümer.
 
+## Nachtrag vom 28.12.2026: erster Block umgesetzt
+
+Die Fehler 1 bis 6 und 9 aus Abschnitt 6 sind behoben, dazu Suche, Erinnerungen und Titelverzeichnis aus Abschnitt 7 („Zuerst“, Punkte 1 bis 3). Der Bericht unten beschreibt den Stand davor. Einzelheiten stehen im `CHANGELOG.md`.
+
+Dieselben Messungen mit dem neuen Code, wieder drei Läufe je Aufgabe:
+
+| | TIM vorher | TIM jetzt | Prototyp |
+|---|---|---|---|
+| Messung 1: sechs Arbeitssessions | 30/30, 1,57 $ | **30/30**, 1,11 $ | 30/30, 1,05 $ |
+| Messung 2: 304 Fakten | 38/42, 1,78 $ | **42/42**, 1,61 $ | 42/42, 1,48 $ |
+| Messung 3: vollständig umgesetzt | 39/54, 2,41 $ | **49/54**, 2,25 $ | 51/54, 2,09 $ |
+| Messung 3: Kern beachtet | 51/54 | **54/54** | 54/54 |
+
+- **Kosten:** In Messung 2 kostete der erste Lauf 1,78 $, die beiden anderen je 1,53 $. Der erste musste den Prompt-Cache füllen. Die Schritte je Lauf sanken von 97 auf 60, `tim_load_project` wurde in Messung 2 nicht mehr gerufen.
+- **Gemessener Stand:** Commit `775b728`. Spätere Korrekturen betreffen den Summarizer, `tim restore`, `tim_resume_topic`, `tim_remember` und die Reihenfolge von Gesprächszeilen in der Suche. Sie sind getestet, aber nicht in dieser Messung enthalten.
+- **Beim Zusammenführen gefunden und behoben:** Gesprächszeilen verdrängten Entscheidungen aus den Suchtreffern. Ein Modell-Programm, das sofort endet oder hängt, umging die neue Fehlerbehandlung. `tim restore` startete bei beschädigtem Dateikopf nicht.
+- **Offen aus dem ersten Block:** Ausgangspuffer, Hook-Importe, Guard und die Pull Requests (Punkte 4 bis 6). Der Sync kann weiterhin einen Kreis im Eintragsbaum erzeugen; er lässt sich jetzt mit `tim_move_entry` auflösen.
+
 ## 1. Urteil
 
 **Der Speicher ist gut, die Auslieferung ist zu teuer und verliert Einzelheiten.** TIM hält alles fest, was in der Arbeit anfällt. Beim Zurückgeben kostet es aber mehr als jede Alternative, und Zahlen, Formate und Ausnahmen gehen unterwegs verloren. Drei kleine Korrekturen beheben das weitgehend:
