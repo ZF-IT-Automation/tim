@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { TimStore, getProjectInterfaces, setProjectInterfaces } from 'tim-store';
+import { TimStore, ensureProjectSchema, getProjectInterfaces, setProjectInterfaces } from 'tim-store';
 import * as timCore from 'tim-core';
 import { recallUnits, runPromptSubmit } from '../prompt-submit.js';
 
@@ -281,6 +281,136 @@ describe('runPromptSubmit', () => {
     });
   });
 
+  describe('whole entries and cut marks', () => {
+    const cutMark = (id: string) => `[cut, whole entry: tim_read({ id: "${id}", include_body: true })]`;
+    const day = (iso: string) => iso.slice(0, 10);
+    // First sentence says little, the catch is in the last one: the shape that misled agents.
+    const middling = 'The importer reads CSV files from the inbox folder.\n\n'
+      + 'It runs nightly and logs to stdout, one line per file it has seen. '.repeat(8)
+      + '\nDates are DD.MM.YYYY, never ISO.';
+    const long = [
+      `Overview of the importer. ${'It has many parts and a long history. '.repeat(12)}`,
+      `Scheduling runs nightly. ${'The timer is a systemd unit on the host. '.repeat(12)}`,
+      'Quarantine: rows with a broken checksum go to the quarantine table.',
+      `Appendix. ${'Nothing to see here either, move on. '.repeat(12)}`,
+    ].join('\n\n');
+
+    async function show(entry: { id: string }, prompt = 'importer') {
+      vi.spyOn(store, 'search').mockResolvedValue([(await store.read(entry.id))!]);
+      return (await runPromptSubmit(store, { prompt, jev: false }))?.lines ?? [];
+    }
+
+    it('shows a body of up to 700 characters whole, whitespace collapsed, unmarked', async () => {
+      const entry = await store.write(`CSV importer\n${middling}`, { metadata: { kind: 'note' } });
+      expect(middling.length).toBeGreaterThan(600);
+      expect(await show(entry)).toEqual([
+        `TIM erinnert (${day(entry.createdAt)}): CSV importer — ${middling.replace(/\s+/g, ' ')}`,
+      ]);
+
+      const exact = await store.write(`Exact\n${'x'.repeat(700)}`, { metadata: { kind: 'note' } });
+      expect((await show(exact))[0]).toMatch(/x{700}$/);
+      const over = await store.write(`Over\n${'x'.repeat(701)}`, { metadata: { kind: 'note' } });
+      expect((await show(over))[0]).toMatch(/x{699}… \[cut, whole entry: /);
+    });
+
+    it('shows the best-matching passage of a longer body and says how to get the rest', async () => {
+      const entry = await store.write(`CSV importer\n${long}`, { metadata: { kind: 'note' } });
+      expect(await show(entry, 'where do rows with a broken checksum go')).toEqual([
+        `TIM erinnert (${day(entry.createdAt)}): CSV importer — Quarantine: rows with a broken checksum go to the quarantine table. ${cutMark(entry.id)}`,
+      ]);
+      // Between 700 and 1500 characters the passage is ranked too, not just the head.
+      const shorter = await store.write(
+        `Second importer\n${'Filler about the importer, nothing more.\n\n'.repeat(18)}Checksum: CRC32.`,
+        { metadata: { kind: 'note' } },
+      );
+      expect((await show(shorter, 'which checksum'))[0]).toContain(`— Checksum: CRC32. ${cutMark(shorter.id)}`);
+    });
+
+    it('does not repeat an entry that is only a title, and marks a cut title', async () => {
+      const one = await store.write('Importer dates are DD.MM.YYYY', { metadata: { kind: 'note' } });
+      expect(await show(one)).toEqual([`TIM erinnert (${day(one.createdAt)}): Importer dates are DD.MM.YYYY`]);
+      const titled = await store.write(`${'importer '.repeat(40)}\nBody.`, { metadata: { kind: 'note' } });
+      const [line] = await show(titled);
+      expect(line!.length).toBeLessThan(360);
+      expect(line).toContain(cutMark(titled.id));
+    });
+
+    it('applies the same rule to guard lines', async () => {
+      const whole = await store.write(`Importer deploy fails\n${middling}`, { metadata: { kind: 'learning' } });
+      const cut = await store.write(`Importer deploy hangs\n${long}`, { metadata: { kind: 'error' } });
+      vi.spyOn(store, 'search').mockResolvedValue([]);
+      vi.spyOn(store, 'searchFailures').mockResolvedValue([whole, cut]);
+      const result = await runPromptSubmit(store, { prompt: 'Deploy the importer, mind the broken checksum rows', jev: false });
+      expect(result!.lines).toEqual([
+        `TIM guard (learning): Importer deploy fails [${whole.id}] — ${middling.replace(/\s+/g, ' ')}`,
+        `TIM guard (error): Importer deploy hangs [${cut.id}] — Quarantine: rows with a broken checksum go to the quarantine table. ${cutMark(cut.id)}`,
+      ]);
+    });
+
+    it('marks the part Jev picked, and leaves a body it had no choice about whole', async () => {
+      const parts = await store.write('Importer\n- Reads CSV files.\n- Dates are DD.MM.YYYY.', { metadata: { kind: 'note' } });
+      const single = await store.write(`Importer rule\n${'dates and times '.repeat(25)}are DD.MM.YYYY.`, { metadata: { kind: 'note' } });
+      vi.spyOn(store, 'search').mockResolvedValue([parts, single]);
+      vi.spyOn(store, 'searchFailures').mockResolvedValue([parts]);
+      vi.spyOn(timCore, 'askJev').mockResolvedValue({
+        rel: { type: 'noul', noul: 0.9 },
+        focus: { type: 'choice', choice: 's1', probabilities: {}, confidence: 0.9 },
+      });
+      const result = await runPromptSubmit(store, { prompt: 'importer dates', jev: true });
+      expect(result!.lines).toEqual([
+        `TIM erinnert (${day(parts.createdAt)}): Importer — - Dates are DD.MM.YYYY. ${cutMark(parts.id)}`,
+        `TIM erinnert (${day(single.createdAt)}): Importer rule — ${single.content} [${single.id}]`,
+        `TIM guard (note): Importer [${parts.id}] — - Dates are DD.MM.YYYY. ${cutMark(parts.id)}`,
+      ]);
+    });
+
+    it('skips empty schema sections but not a section someone wrote in', async () => {
+      const project = await store.createProject('P0042', { content: 'Importer' });
+      await ensureProjectSchema(store, 'P0042');
+      const sections = await store.getChildren(project.id);
+      const rules = sections.find(s => s.title === 'Rules')!;
+      expect(rules.metadata.kind).toBe('section');
+      expect(await show(rules, 'constraints and conventions')).toEqual([]);
+      const bare = await store.write('Conventions', { parentId: project.id, metadata: { kind: 'section' } });
+      expect(await show(bare, 'conventions')).toEqual([]);
+
+      // tim_write stamps kind "section" on any note written directly under a project.
+      const note = await store.write('Importer dates are DD.MM.YYYY', { parentId: project.id, metadata: { kind: 'section' } });
+      expect(await show(note, 'dates')).toHaveLength(1);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await store.update(rules.id, { content: 'Dates are DD.MM.YYYY.' });
+      expect((await show(rules, 'dates'))[0]).toContain('Rules — Dates are DD.MM.YYYY.');
+    });
+
+    it('never shows an entry that is secret or sits below a secret one', async () => {
+      const secret = await store.write('Vault importer\npassword is hunter2', { metadata: { kind: 'note', secret: true } });
+      const child = await store.write('Importer login\npassword is hunter3', { parentId: secret.id, metadata: { kind: 'learning' } });
+      // A child synced in before its parent was marked carries no flag of its own.
+      store.getDb().prepare("UPDATE entries SET metadata = json_remove(metadata, '$.secret') WHERE id = ?").run(child.id);
+      const hits = [(await store.read(secret.id))!, (await store.read(child.id))!];
+      expect(hits[1]!.metadata.secret).toBeUndefined();
+      vi.spyOn(store, 'search').mockResolvedValue(hits);
+      vi.spyOn(store, 'searchFailures').mockResolvedValue(hits);
+      expect(await runPromptSubmit(store, { prompt: 'Deploy the importer', jev: false })).toBeNull();
+    });
+
+    it('stays under the 10,000 character cap of Claude Code hooks', async () => {
+      const big = await Promise.all(Array.from({ length: 6 }, (_, i) => store.write(
+        `${i} ${'importer '.repeat(200)}\n${`${i} importer `.repeat(2000)}`,
+        { metadata: { kind: 'error' } },
+      )));
+      vi.spyOn(store, 'search').mockResolvedValue(big);
+      vi.spyOn(store, 'searchFailures').mockResolvedValue(big.slice(0, 3));
+      for (let n = 10; n < 40; n++) {
+        await store.createProject(`P00${n}`, { content: `importer\n${'An importer project. '.repeat(20)}` });
+      }
+      const result = await runPromptSubmit(store, { prompt: 'Deploy the importer, do you remember importer?', jev: false, timeoutMs: 5000 });
+      expect(result!.lines.filter(l => l.startsWith('TIM erinnert (')).length).toBe(3);
+      expect(result!.context.length).toBeLessThanOrEqual(8000);
+      expect(result!.context).toBe(result!.lines.join('\n'));
+    });
+  });
+
   describe('with Jev', () => {
     const summary = [
       '- **Soak:** 20h stable, RSS 116 MB.',
@@ -309,7 +439,8 @@ describe('runPromptSubmit', () => {
       expect(result!.lines).toHaveLength(1);
       expect(result!.lines[0]).toContain('Decay now runs on WorldClock events');
       expect(result!.lines[0]).not.toContain('Soak');
-      expect(result!.lines[0]).toContain(`[${batch.id}]`);
+      // One bullet of three: the line has to say so.
+      expect(result!.lines[0]).toContain(`[cut, whole entry: tim_read({ id: "${batch.id}", include_body: true })]`);
     });
 
     it('stays silent when Jev finds nothing relevant', async () => {
@@ -429,7 +560,7 @@ describe('Interfaces passages in prompt recall', () => {
     ]) {
       const result = await runPromptSubmit(store, { prompt, projectLabel: 'P0097', jev: false });
       const line = result?.lines.find(l => l.startsWith('TIM erinnert (Interfaces'));
-      expect(line, prompt).toBe(`TIM erinnert (Interfaces, updated ${iface.updatedAt.slice(0, 10)}): ${assets} [${iface.id}]`);
+      expect(line, prompt).toBe(`TIM erinnert (Interfaces, updated ${iface.updatedAt.slice(0, 10)}): ${assets} [cut, whole entry: tim_read({ id: "${iface.id}", include_body: true })]`);
     }
   });
 
@@ -441,6 +572,13 @@ describe('Interfaces passages in prompt recall', () => {
       const result = await runPromptSubmit(store, { prompt, projectLabel: 'P0097', jev: false });
       expect(result?.lines.some(l => l.startsWith('TIM erinnert (Interfaces')) ?? false, prompt).toBe(false);
     }
+  });
+
+  it('a short Interfaces entry is shown whole', async () => {
+    const short = 'Asset sheets: static/assets/prebuilt/<key>_layers.png.\nRepair a sheet: `app asset recopy <key>`.';
+    const iface = await setProjectInterfaces(store, 'P0097', short);
+    const result = await runPromptSubmit(store, { prompt: 'repair the asset sheets', projectLabel: 'P0097', jev: false });
+    expect(result!.lines[0]).toBe(`TIM erinnert (Interfaces, updated ${iface.updatedAt.slice(0, 10)}): ${short.replace('\n', ' ')} [${iface.id}]`);
   });
 
   it('long bodies split at lines and lead with the best-matching part', () => {

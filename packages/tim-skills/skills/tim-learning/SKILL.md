@@ -8,7 +8,7 @@ description: Records a failure and its cause as a learning in TIM, marked and wo
 A learning is one TIM entry that says: this action fails this way, do that instead. TIM's guards (the
 guard tool of step 4, the reminder a hook adds to a user prompt, the check a hook runs before a risky
 Bash command) search the learnings of all projects for the words of the coming action and show a hit as
-`TIM guard (learning): <title> [<id>] — <start of the body>`. They search only entries that carry the
+`TIM guard (learning): <title> [<id>] — <body or a part of it>`. They search only entries that carry the
 marker of step 3: the same text in a Log entry, a note or a bug is never found.
 
 `<P>` is the label of the project this session is bound to, like `P0042`: the session-start text names
@@ -50,8 +50,8 @@ tim_write({ where: "<P>/Usage", tags: ["#npm", "#release"], metadata: { type: "l
   symptom. A guard takes the words of the coming command that have three or more characters and needs
   two of them in the entry as whole words: `publishing` does not match `publish`, `pnpm` does not match
   `npm`. Another command that hits the same failure (`pnpm publish`) → write it into the body word for word.
-- **Body:** a guard line has room for 120 characters of it, so the first sentence says what to do
-  instead. Then what happened (date, exact error text), the cause, and where it holds.
+- **Body:** the check before a Bash command shows its first 120 characters, so the first sentence says
+  what to do instead. Then what happened (date, exact error text), the cause, and where it holds.
 - **Scope:** the guards show a learning in every project. True in any repo → add the tag `#universal`,
   which ranks it higher elsewhere. True only here → the body says so.
 - **Where:** `<P>/Usage`; the project brief then lists the title there. `section not found` → `<P>/Log`.

@@ -210,10 +210,13 @@ places add a fast relevance judgement on top of what they already do, and a fift
 - `tim_show` with `with: "looks-done"` suggests open tasks the evidence says are done.
 - Opt-in with `"hooks": {"promptSubmit": {"jev": true}}` in `~/.tim/config.json`: the
   "TIM erinnert" reminders before each Claude Code prompt keep only the entries Jev judges
-  relevant (often none) and show their most relevant bullet or sentence instead of the
-  first 120 characters. Each prompt goes to OpenRouter together with up to 12 matching
-  memory entries (from every project when the directory has no `.tim-project` marker;
-  entries marked secret are never sent). One Jev call per candidate, about 0.5 s per prompt.
+  relevant (often none) and show their most relevant bullet or sentence. Without Jev an entry
+  of up to 700 characters is shown whole and a longer one with its best-matching passage. Either
+  way a line that leaves something out ends in
+  `[cut, whole entry: tim_read({ id: "<id>", include_body: true })]`. With Jev each prompt goes
+  to OpenRouter together with up to 12 matching memory entries (from every project when the
+  directory has no `.tim-project` marker; entries marked secret are never sent). One Jev call
+  per candidate, about 0.5 s per prompt.
 
 Put the key in `JEV_API_KEY` or in `~/.config/jev/env` (`JEV_API_KEY=sk-or-...`).
 Without a key, or when Jev does not answer, every one of these behaves exactly as

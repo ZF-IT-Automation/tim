@@ -1,9 +1,10 @@
-import { loadConfig, buildPromptSearchQuery, extractPromptTerms, askJev, jevNoul, type Entry, type JevQuestion } from 'tim-core';
+import { loadConfig, buildPromptSearchQuery, extractPromptTerms, askJev, jevNoul, PROJECT_SCHEMA, type Entry, type JevQuestion, type ProjectSchemaSection } from 'tim-core';
 import {
   formatRelatedProjectLine,
   getProjectInterfaces,
   INBOX_PROJECT_LABEL,
   isHarnessOnlyPrompt,
+  isSecret,
   matchActionVerbs,
   projectDisplayNameFromEntry,
   shouldSkipPromptRecall,
@@ -43,6 +44,11 @@ const RECALL_INTENT =
 const JEV_KEEP = 0.8;
 /** A third line mostly added noise (cross-validated sweep: -4 noise, -1 useful line on 40 prompts). */
 const JEV_TOP_K = 2;
+/** A body up to this length is shown whole: agents took a cut-off first sentence for all of it. */
+const SHOWN_CHARS = 700;
+const TITLE_CHARS = 200;
+/** Claude Code caps hook output at 10,000 characters; stay below it with whole lines. */
+const MAX_CONTEXT_CHARS = 8000;
 /** Per-call deadline: a candidate Jev has not judged by then is left out, not waited for. */
 const JEV_DEADLINE_MS = 700;
 const JEV_BODY_CHARS = 1500;
@@ -125,36 +131,74 @@ export function termOverlap(text: string, terms: readonly string[]): number {
  * else sentences. With prompt terms, the best-matching parts come first — a long entry (a
  * 14 KB Interfaces body) has its answer past the first 12 parts and the 1500 chars Jev reads.
  */
-export function recallUnits(text: string, terms: readonly string[] = []): string[] {
+export function recallUnits(
+  text: string,
+  terms: readonly string[] = [],
+  { rankAbove = JEV_BODY_CHARS, unitChars = UNIT_CHARS } = {},
+): string[] {
   const t = text.trim();
   let units = t.split(/\n(?=\s*[-*] )/).map(u => u.trim()).filter(Boolean);
   if (units.length < 2) units = t.split(/\n{2,}/).map(u => u.trim()).filter(Boolean);
   if (units.length < 2) units = t.split(/\n/).map(u => u.trim()).filter(Boolean);
   if (units.length < 2) units = sentences(t.replace(/\s+/g, ' '));
-  if (terms.length > 0 && t.length > JEV_BODY_CHARS) {
+  if (terms.length > 0 && t.length > rankAbove) {
     units = units
       .map((u, i) => ({ u, i, score: termOverlap(u, terms) }))
       .sort((a, b) => b.score - a.score || a.i - b.i)
       .map(x => x.u);
   }
-  return units.slice(0, MAX_UNITS).map(u => excerpt(u, UNIT_CHARS));
+  return units.slice(0, MAX_UNITS).map(u => excerpt(u, unitChars));
 }
 
-/** The passage of a body that best matches the prompt; the head when nothing matches better. */
-function bestPassage(text: string, terms: readonly string[]): string {
-  return recallUnits(text, terms)[0] ?? text;
+const collapse = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/** A short body whole; of a longer one the passage that best matches the prompt, else its head. */
+function plainText(hit: Entry, terms: readonly string[]): string {
+  const full = hit.content || hit.title;
+  if (collapse(full).length <= SHOWN_CHARS) return full;
+  return recallUnits(full, terms, { rankAbove: SHOWN_CHARS, unitChars: SHOWN_CHARS })[0] ?? full;
 }
 
-/** An Interfaces passage is the answer itself (one paragraph): shown whole, with its id. */
+// include_body: a plain tim_read returns only the first 500 characters.
+const cutMark = (hit: Entry) => ` [cut, whole entry: tim_read({ id: "${hit.id}", include_body: true })]`;
+
+/** Title and text as a line shows them, and the mark for when that is not the whole entry. */
+function shown(hit: Entry, text: string, titleChars = TITLE_CHARS): { title: string; body: string; mark: string } {
+  const title = collapse(hit.title) || hit.id;
+  const body = excerpt(text, SHOWN_CHARS);
+  // A one-line entry has no body: its text is the title, shown once.
+  if (!hit.content.trim()) return { title: body, body: '', mark: body === title ? '' : cutMark(hit) };
+  const label = excerpt(title, titleChars);
+  return { title: label, body: ` — ${body}`, mark: label === title && body === collapse(hit.content) ? '' : cutMark(hit) };
+}
+
+/** An Interfaces passage is the answer itself (one paragraph): up to this length, with its id. */
 const PASSAGE_CHARS = 1500;
 
-function recallLine(hit: Entry, text: string, maxLabel = Infinity): string {
-  if (hit.metadata.recall_passage === true) {
-    return `TIM erinnert (Interfaces, updated ${hit.createdAt.slice(0, 10)}): ${excerpt(hit.content, PASSAGE_CHARS)} [${hit.id}]`;
+/** `suffix` ends a line that shows the whole entry; the cut mark names the id itself. */
+function recallLine(hit: Entry, text: string, titleChars?: number, suffix = ''): string {
+  const whole = hit.metadata.recall_passage_of;
+  if (typeof whole === 'string') {
+    const passage = whole.length <= SHOWN_CHARS ? whole : excerpt(hit.content, PASSAGE_CHARS);
+    return `TIM erinnert (Interfaces, updated ${hit.createdAt.slice(0, 10)}): ${passage}${passage === whole ? ` [${hit.id}]` : cutMark(hit)}`;
   }
-  const label = hit.title?.trim() || hit.id;
+  const { title, body, mark } = shown(hit, text, titleChars);
   // Dated, so a recalled summary reads as history, not as a current instruction.
-  return `TIM erinnert (${hit.createdAt.slice(0, 10)}): ${excerpt(label, maxLabel)} — ${text}`;
+  return `TIM erinnert (${hit.createdAt.slice(0, 10)}): ${title}${body}${mark || suffix}`;
+}
+
+const schemaNames = (sections: ProjectSchemaSection[]): string[] =>
+  sections.flatMap(s => [s.name, ...schemaNames(s.children ?? [])]);
+const SCHEMA_SECTIONS = new Set(schemaNames(PROJECT_SCHEMA.sections));
+
+/**
+ * A bare heading, or a schema section still holding the description it was created with. Not every
+ * kind "section": tim_write stamps it on any note written directly under a project.
+ */
+function isPlaceholderSection({ title, content, metadata, createdAt, updatedAt }: Entry): boolean {
+  if (metadata.kind !== 'section') return false;
+  if (!content.trim()) return typeof metadata.label === 'string' || title.trim().split(/\s+/).length <= 3;
+  return metadata.label === title && SCHEMA_SECTIONS.has(title) && updatedAt === createdAt;
 }
 
 /**
@@ -195,7 +239,8 @@ export async function jevKeep(
     if (noul === undefined) return null;
     const focus = answers.focus;
     const pick = focus?.type === 'choice' ? units[Number(focus.choice.slice(1))] : undefined;
-    return { hit, noul, text: pick ?? units[0] ?? excerpt(body, UNIT_CHARS) };
+    // One part is no choice: hand over the whole body, the caller bounds it.
+    return { hit, noul, text: pick ?? (units.length > 1 ? units[0]! : full) };
   }));
   const answered = judged.filter(j => j !== null);
   if (answered.length === 0) return null;
@@ -205,9 +250,7 @@ export async function jevKeep(
 async function jevRecallLines(prompt: string, hits: Entry[]): Promise<string[] | null> {
   const kept = await jevKeep(prompt, hits);
   return kept && kept
-    .map(j => j.hit.metadata.recall_passage === true
-      ? recallLine(j.hit, j.text)
-      : `${recallLine(j.hit, j.text, 80)} [${j.hit.id}]`)
+    .map(j => recallLine(j.hit, j.text, 80, ` [${j.hit.id}]`))
     .filter((line, n, all) => all.indexOf(line) === n)
     .slice(0, JEV_TOP_K);
 }
@@ -282,7 +325,7 @@ async function interfacesPassage(
   // Dated by its last update: Interfaces describe now, not the day the entry was created.
   return {
     ...entry, title: 'Interfaces', content: best.text, createdAt: entry.updatedAt,
-    metadata: { ...entry.metadata, recall_passage: true },
+    metadata: { ...entry.metadata, recall_passage_of: collapse(entry.content) },
   };
 }
 
@@ -335,14 +378,17 @@ async function computePromptContext(
     excludeKinds: [...NOT_RECALLED_KINDS],
   })))).flat();
   // Past turns stay reachable via tim_resume_topic / tim_search.
-  hits = hits.filter(hit => !shouldSkipPromptRecall(hit));
+  hits = hits.filter(hit => !shouldSkipPromptRecall(hit) && !isPlaceholderSection(hit));
   const terms = extractPromptTerms(query);
   const iface = await interfacesPassage(store, params.projectLabel, terms);
   if (iface) hits = [iface, ...hits.filter(hit => hit.id !== iface.id)];
+  // The index leaves out flagged entries, not one below a secret entry without its own flag.
+  const visible = (hit: Entry) => !isSecret(store.getDb(), hit.id);
+  hits = hits.filter(visible);
 
   // Without Jev, or when Jev does not answer, the reminders are exactly today's. Guard hits go
   // through the same round: two shared keywords are often chance in a long entry.
-  const guardHits = await failures;
+  const guardHits = (await failures).filter(visible);
   const [judged, guardKept] = await Promise.all([
     params.jev && hits.length > 0 ? jevRecallLines(query, hits) : null,
     params.jev && guardHits.length > 0 ? jevKeep(query, guardHits, JEV_GUARD, JEV_GUARD_KEEP) : null,
@@ -350,7 +396,7 @@ async function computePromptContext(
   if (judged) lines.push(...judged);
   else {
     for (const hit of hits) {
-      const line = recallLine(hit, excerpt(bestPassage(hit.content || hit.title, terms)));
+      const line = recallLine(hit, plainText(hit, terms));
       if (!lines.includes(line)) lines.push(line);
       if (lines.length === RETRIEVAL_TOP_K) break;
     }
@@ -359,13 +405,15 @@ async function computePromptContext(
   if (RECALL_INTENT.test(withoutPaths(query))) lines.push(...named.map(namedProjectLine));
 
   // Jev did not answer: the unjudged hits only behind a known action verb.
-  const guard = guardKept ?? (action ? guardHits.map(hit => ({ hit, text: hit.content })) : []);
+  const guard = guardKept ?? (action ? guardHits.map(hit => ({ hit, text: plainText(hit, terms) })) : []);
   for (const { hit, text } of guard) {
     const kind = [hit.metadata.kind, hit.metadata.type].find(k => typeof k === 'string') ?? 'warning';
-    lines.push(`TIM guard (${kind}): ${hit.title} [${hit.id}] — ${excerpt(text)}`);
+    const { title, body, mark } = shown(hit, text);
+    lines.push(`TIM guard (${kind}): ${title} [${hit.id}]${body}${mark}`);
   }
 
   if (lines.length === 0) return null;
+  while (lines.join('\n').length > MAX_CONTEXT_CHARS) lines.pop();
   return { lines, context: lines.join('\n') };
 }
 
