@@ -10,10 +10,12 @@
 // their bodies. Full text is forgiving but bm25-ranked and truncating, so it
 // cannot promise completeness the way the tag scan does.
 //
-// When a Jev key is present, a third path ORs the topic words (minus a few
-// generic tokens) across summaries and keeps a session only if Jev says it is
-// about the topic. No key, or a null reply, leaves the two paths above as they
-// are — an unfiltered OR set is worse than today's result.
+// Requiring every word finds nothing for a topic given as many words, or in
+// German when the summaries are English. So a third path takes any topic word
+// (minus a few generic tokens). That set is noisy at the tail: with a Jev key a
+// session stays only if Jev says it is about the topic; without a key, or when
+// Jev does not answer, only the best-ranked sessions are added. Those are a
+// guess: they fill free places and never displace a certain hit or its note.
 import type { Entry } from 'tim-core';
 import { askJev, jevNoul, resolveEntrySearchStatus, resolveJevApiKey, truncateSummary } from 'tim-core';
 import type { TimStore } from 'tim-store';
@@ -21,6 +23,7 @@ import {
   KIND_BATCH,
   KIND_SESSION,
   KIND_SUMMARY_ROOT,
+  deriveSessionCoverage,
   interfacesPointerLine,
   listRelatedProjects,
   projectDisplayNameFromEntry,
@@ -73,6 +76,8 @@ export interface TopicSessionHit {
   source: 'rollup' | 'batches';
   /** Batches that matched, kept for the count the fallback case reports. */
   batchCount: number;
+  /** In by rank alone: it shares some topic words, nothing confirmed the topic. */
+  someWordsOnly?: true;
 }
 
 export interface TopicResume {
@@ -83,14 +88,24 @@ export interface TopicResume {
   projectLabel: string;
   /** Batch summaries matching the topic, oldest first — capped to the newest `limit` sessions. */
   sessions: TopicSessionHit[];
-  /** How many sessions matched before the cap, so a partial history says it is one. */
+  /**
+   * How many sessions matched before the cap, so a partial history says it is one.
+   * Ranked extras cut off beside certain hits are not counted: no history is lost.
+   */
   sessionsMatched: number;
   /** Matched entries absorbed into the rendered session blocks, for the remainder line. */
   matchedEntries: number;
   /** Tasks, bugs and ideas matching the topic. */
   work: TopicWorkHit[];
-  /** The newest session among the hits — the only one whose note and turns are shown. */
+  /**
+   * The newest session among the certain hits (among the ranked ones when nothing
+   * is certain) — the only one whose note and turns are shown.
+   */
   newest?: { sessionId: string; date: string; handoffNote?: string; rawTurns: string[] };
+  /** Sessions that share some words but ranked too low to show; 0 beside certain hits. */
+  rankedLeftOut: number;
+  /** Sessions with turns no summary covers because the summarizer failed: this view may miss them. */
+  waitingForSummary: number;
   /** Total entries matched, including the kinds this view does not render. */
   otherHits: number;
   /** `Interfaces: <id> (<name>)` for each neighbour whose sessions or work are shown. */
@@ -144,6 +159,10 @@ const JEV_KEEP = 0.75;
 const JEV_ENTRY_CHARS = 550;
 /** Summaries, not commits. A short page of commits starved the text Jev judges. */
 const WIDEN_LIMIT = 300;
+/** Sessions taken by rank alone, without Jev. Past this many, precision falls off. */
+const MAX_RANKED_SESSIONS = 6;
+/** Notes, tasks and bugs taken by rank, beside the ones that match every word. */
+const MAX_RANKED_WORK = 12;
 /**
  * These match the structural tag `#session-summary` or the product name, so an
  * OR of them is the whole history. Jev does not reliably reject that flood.
@@ -155,6 +174,7 @@ type SessionCandidate = {
   summaryRoot: Entry;
   batches: Entry[];
   absorbed: number;
+  someWordsOnly?: true;
 };
 
 function remember(
@@ -201,7 +221,7 @@ async function absorbHit(
   }
 }
 
-/** Topic words for the OR widening. Generic tokens are dropped, not quoted. */
+/** Topic words for the ranked search. Generic tokens are dropped, not quoted. */
 function orTopicTerms(topic: string): string[] {
   return topic
     .replace(/^#/, '')
@@ -225,36 +245,43 @@ function jevJudgementText(rec: SessionCandidate): string {
 }
 
 /**
- * Union Jev-kept OR sessions into `candidates`. Sessions already found by the
- * tag or AND path are not sent and are not touched. A null chunk is dropped
- * whole — never merged unfiltered.
+ * Union the sessions that match any topic word into `candidates`: the ones Jev
+ * keeps, or the best-ranked few when no Jev answer came at all. Sessions already
+ * found by the tag or AND path are not sent and are not touched. A null chunk
+ * beside an answered one is dropped whole. Returns how many were left out by rank.
  */
-async function mergeJevWidenedSessions(
+async function mergeWidenedSessions(
   store: TimStore,
   projectLabel: string,
   topic: string,
+  words: string,
   candidates: Map<string, SessionCandidate>,
-): Promise<void> {
-  if (!resolveJevApiKey()) return;
-  const terms = orTopicTerms(topic);
-  if (terms.length === 0) return;
-  // or-terms mode only ORs quoted terms; a bare word list falls back to AND.
-  const orQuery = terms.map(term => `"${term.replace(/"/g, ' ').trim()}"`).filter(q => q !== '""').join(' OR ');
-  if (!orQuery) return;
-
-  const widenedHits = await store.searchFts(orQuery, WIDEN_LIMIT, {
+): Promise<number> {
+  const widenedHits = await store.searchFts(words, WIDEN_LIMIT, {
     project: projectLabel,
-    ftsQueryMode: 'or-terms',
+    ftsQueryMode: 'ranked',
     includeKinds: [KIND_BATCH, KIND_SUMMARY_ROOT],
   });
 
-  const fresh = new Map<string, SessionCandidate>();
-  const already = new Set(candidates.keys());
-  for (const hit of widenedHits) {
-    await absorbHit(store, fresh, hit, already);
+  // In rank order: a session stands where its best hit stands.
+  const byRank = new Map<string, SessionCandidate>();
+  for (const hit of widenedHits) await absorbHit(store, byRank, hit);
+  const best = [...byRank].slice(0, MAX_RANKED_SESSIONS);
+  for (const id of candidates.keys()) byRank.delete(id);
+  if (byRank.size === 0) return 0;
+  if (resolveJevApiKey() && await mergeJevKept(topic, byRank, candidates)) return 0;
+  for (const [id, rec] of best) {
+    if (!candidates.has(id)) candidates.set(id, { ...rec, absorbed: 0, someWordsOnly: true });
   }
-  if (fresh.size === 0) return;
+  return [...byRank.keys()].filter(id => !candidates.has(id)).length;
+}
 
+/** False when Jev answered nothing, so the caller can fall back to the ranking. */
+async function mergeJevKept(
+  topic: string,
+  fresh: Map<string, SessionCandidate>,
+  candidates: Map<string, SessionCandidate>,
+): Promise<boolean> {
   // Newest first: the recency cap renders the newest sessions, so older widened
   // hits past the budget could not have been shown anyway.
   const ordered = [...fresh.entries()]
@@ -262,6 +289,7 @@ async function mergeJevWidenedSessions(
     .slice(0, JEV_MAX_SESSIONS);
   const chunks: Array<typeof ordered> = [];
   for (let i = 0; i < ordered.length; i += JEV_CHUNK) chunks.push(ordered.slice(i, i + JEV_CHUNK));
+  let answered = false;
   await Promise.all(chunks.map(async chunk => {
     const entries = chunk.map(([, rec], n) => `E${n}: ${jevJudgementText(rec)}`);
     const questions: Record<string, { type: 'noul'; instructions: string }> = {};
@@ -270,6 +298,7 @@ async function mergeJevWidenedSessions(
     });
     const answers = await askJev('topic-recall', { topic, entries }, questions);
     if (!answers) return;
+    answered = true;
     chunk.forEach(([id, rec], n) => {
       const noul = jevNoul(answers, `e${n}`);
       // Widened hits are not in `otherHits`. Counting them as absorbed would
@@ -277,6 +306,7 @@ async function mergeJevWidenedSessions(
       if (noul !== undefined && noul >= JEV_KEEP) candidates.set(id, { ...rec, absorbed: 0 });
     });
   }));
+  return answered;
 }
 
 type TaggedSessionCandidate = SessionCandidate & { projectLabel: string };
@@ -287,19 +317,27 @@ async function gatherTopicForProject(
   topic: string,
   needle: string,
   words: string,
-): Promise<{ candidates: Map<string, SessionCandidate>; hits: Entry[] }> {
-  const [tagged, matched] = await Promise.all([
+): Promise<{ candidates: Map<string, SessionCandidate>; hits: Entry[]; leftOut: number }> {
+  // The generic tokens go: `session` alone would rank every summary.
+  const rankedWords = orTopicTerms(topic).join(' ');
+  const [tagged, matched, ranked] = await Promise.all([
     store.searchByTag(needle, MAX_TAG_HITS, projectLabel, { skipTemporalEligibility: true }),
     store.searchFts(words, MAX_FTS_HITS, {
       project: projectLabel,
+      ftsQueryMode: 'literal',
       excludeKinds: FLOODING_KINDS,
     }),
+    store.searchFts(rankedWords, MAX_RANKED_WORK, {
+      project: projectLabel,
+      ftsQueryMode: 'ranked',
+      excludeKinds: [...FLOODING_KINDS, KIND_BATCH, KIND_SUMMARY_ROOT],
+    }),
   ]);
-  const hits = [...new Map([...tagged, ...matched].map(e => [e.id, e])).values()];
+  const hits = [...new Map([...tagged, ...matched, ...ranked].map(e => [e.id, e])).values()];
   const candidates = new Map<string, SessionCandidate>();
   for (const hit of hits) await absorbHit(store, candidates, hit);
-  await mergeJevWidenedSessions(store, projectLabel, topic, candidates);
-  return { candidates, hits };
+  const leftOut = await mergeWidenedSessions(store, projectLabel, topic, rankedWords, candidates);
+  return { candidates, hits, leftOut };
 }
 
 async function projectDisplayTag(store: TimStore, projectLabel: string): Promise<string> {
@@ -321,8 +359,8 @@ export async function collectTopicResume(
   // "sync-server" as the adjacent phrase `sync server` — so the hyphen silently
   // demands a word order the prose never has to use. Measured in P0063:
   // "sync-server" matched no batch summary at all, while the same words as
-  // separate terms matched several. Splitting them turns the phrase into an AND,
-  // which is what a two-word topic actually means.
+  // separate terms matched several. Splitting them turns the phrase into an AND:
+  // those hits are certain, the ranked search adds the ones matching some words.
   const words = topic.replace(/^#/, '').replace(/[-_]+/g, ' ');
 
   const neighbours = await listRelatedProjects(store, projectLabel);
@@ -361,19 +399,24 @@ export async function collectTopicResume(
     }
   }
 
+  // Certain hits first. By date alone, a newer session that shares one word with
+  // the topic would supply the handoff note and push a tagged session past the cap.
   const byRecency = [...merged.entries()].sort(
-    (a, b) => b[1].date.localeCompare(a[1].date) || b[0].localeCompare(a[0]),
+    (a, b) => Number(a[1].someWordsOnly ?? false) - Number(b[1].someWordsOnly ?? false)
+      || b[1].date.localeCompare(a[1].date) || b[0].localeCompare(a[0]),
   );
+  const certain = byRecency.filter(([, rec]) => !rec.someWordsOnly).length;
 
   // Cap by session, then render chronologically. Selecting the newest and
   // rendering newest-first are different things: the second would make a topic's
   // history read backwards to buy the same bound.
-  const sessionsMatched = byRecency.length;
   const keptRecords = byRecency.slice(0, Math.max(1, limit));
+  const sessionsMatched = certain > 0 ? Math.max(certain, keptRecords.length) : byRecency.length;
   const matchedEntries = keptRecords.reduce((n, [, rec]) => n + rec.absorbed, 0);
-  const rendered: TopicSessionHit[] = keptRecords
-    .reverse()
-    .map(([sessionId, { date, summaryRoot, batches, projectLabel: srcLabel }]) => {
+  const rendered: TopicSessionHit[] = [...keptRecords]
+    .sort((a, b) => a[1].date.localeCompare(b[1].date) || a[0].localeCompare(b[0]))
+    .map(([sessionId, { date, summaryRoot, batches, projectLabel: srcLabel, someWordsOnly }]) => {
+      const loose = someWordsOnly ? { someWordsOnly } : {};
       const projectTag = tagNeighbours ? (tagByLabel.get(srcLabel) ?? srcLabel) : '';
       const rollup = (summaryRoot.content ?? '').trim();
       if (rollup) {
@@ -384,6 +427,7 @@ export async function collectTopicResume(
           summary: truncateSummary(rollup, summaryRoot.id),
           source: 'rollup' as const,
           batchCount: batches.length,
+          ...loose,
         };
       }
       // 94 Summary roots in the live database are empty. Dropping those sessions
@@ -400,6 +444,7 @@ export async function collectTopicResume(
           .join('\n'),
         source: 'batches' as const,
         batchCount: ordered.length,
+        ...loose,
       };
     });
 
@@ -438,8 +483,29 @@ export async function collectTopicResume(
     matchedEntries,
     work,
     newest,
+    rankedLeftOut: certain > 0 ? 0 : gatheredByLabel.reduce((n, g) => n + g.leftOut, 0),
+    waitingForSummary: await countWaitingSessions(store, projectLabels),
     otherHits: hits.length,
   };
+}
+
+/** The sessions tim_doctor reports as waiting: a failure mark and turns no summary covers. */
+async function countWaitingSessions(store: TimStore, projectLabels: string[]): Promise<number> {
+  const marked = store.getDb().prepare(`
+    SELECT id FROM entries
+    WHERE json_extract(metadata, '$.kind') = ? AND json_type(metadata, '$.summary_failure') = 'object'
+      AND json_extract(metadata, '$.project_ref') IN (${projectLabels.map(() => '?').join(', ')})
+      AND irrelevant = 0 AND tombstoned_at IS NULL
+  `).all(KIND_SESSION, ...projectLabels) as { id: string }[];
+  const coverage = await Promise.all(marked.map(({ id }) => deriveSessionCoverage(store, id)));
+  return coverage.filter(c => c.uncovered.length > 0).length;
+}
+
+function waitingLine(r: TopicResume): string {
+  if (r.waitingForSummary === 0) return '';
+  const n = r.waitingForSummary;
+  return `${n} ${n === 1 ? 'session has' : 'sessions have'} turns without a summary (the summarizer failed, ` +
+    `see tim_doctor). This view may miss them; tim_search finds turns too.`;
 }
 
 export function formatTopicResume(r: TopicResume): string {
@@ -447,11 +513,13 @@ export function formatTopicResume(r: TopicResume): string {
     // This view renders session history and open work. Saying "nothing" when
     // the topic does exist on other kinds of entry would send the reader looking
     // for different words instead of a different tool.
-    return r.otherHits > 0
+    const waiting = waitingLine(r);
+    const answer = r.otherHits > 0
       ? `No session summaries and no open work on "${r.topic}" in ${r.projectLabel} — ` +
         `but ${r.otherHits} other ${r.otherHits === 1 ? 'entry matches' : 'entries match'}. ` +
         `Use tim_search with query=${r.topic} to see them.`
       : `Nothing on "${r.topic}" in ${r.projectLabel} — no entry carries ${r.tag} and none mentions it.`;
+    return waiting ? `${answer} ${waiting}` : answer;
   }
 
   const out: string[] = [`## Topic "${r.topic}" — ${r.projectLabel}`];
@@ -474,11 +542,22 @@ export function formatTopicResume(r: TopicResume): string {
       const from = s.source === 'batches'
         ? ` · no session summary, ${s.batchCount} ${s.batchCount === 1 ? 'batch' : 'batches'}`
         : '';
+      const loose = s.someWordsOnly ? ' · matches only some of the words' : '';
       const tag = s.projectTag ? `[${s.projectTag}] ` : '';
-      out.push(`▸ ${tag}${s.date.slice(0, 16).replace('T', ' ')} · ${s.sessionId}${from}`);
+      out.push(`▸ ${tag}${s.date.slice(0, 16).replace('T', ' ')} · ${s.sessionId}${loose}${from}`);
       if (s.summary) out.push(`  ${s.summary}`);
     }
   }
+
+  if (r.rankedLeftOut > 0) {
+    // Without a certain hit the list is a ranking, not a history: say so, and how to get one.
+    out.push(
+      `${r.rankedLeftOut} more ${r.rankedLeftOut === 1 ? 'session shares' : 'sessions share'} some of the words. ` +
+      `For the whole history of a subject, call again with one whole word (no prefix*) or its tag.`,
+    );
+  }
+  const waiting = waitingLine(r);
+  if (waiting) out.push(waiting);
 
   if (r.work.length > 0) {
     out.push('', `── Tasks, bugs and ideas on this topic (${r.work.length}) ──`);
@@ -497,7 +576,8 @@ export function formatTopicResume(r: TopicResume): string {
 
   if (r.newest) {
     const when = r.newest.date.slice(0, 16).replace('T', ' ');
-    out.push('', `── Newest session on this topic: ${r.newest.sessionId} (${when}) ──`);
+    const guess = r.sessions.length > 0 && r.sessions.every(s => s.someWordsOnly);
+    out.push('', `── Newest ${guess ? 'of these sessions' : 'session on this topic'}: ${r.newest.sessionId} (${when}) ──`);
     // A missing note is information; a foreign one is a false statement about the
     // current state of the work. So this says so instead of reaching backwards.
     out.push(

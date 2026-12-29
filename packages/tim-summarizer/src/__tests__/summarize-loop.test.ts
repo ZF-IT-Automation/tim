@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import * as mcpClient from '../mcp-client.js';
+import * as generateSummaryModule from '../generate-summary.js';
 import { runSummarizerLoop } from '../summarize.js';
 
 vi.mock('tim-core', () => ({
@@ -20,7 +21,7 @@ describe('runSummarizerLoop', () => {
     vi.restoreAllMocks();
   });
 
-  it('writes fallback when chain is empty', async () => {
+  it('writes nothing when chain is empty', async () => {
     const batch = {
       sessionId: 'loop',
       summaryNodeId: 's',
@@ -38,28 +39,12 @@ describe('runSummarizerLoop', () => {
     const close = vi.fn();
     vi.spyOn(mcpClient, 'connectTimMcp').mockResolvedValue({ close } as never);
     vi.spyOn(mcpClient, 'callTimTool')
-      .mockResolvedValueOnce(batch)
-      .mockResolvedValueOnce({ id: 'written' })
-      .mockResolvedValueOnce({ id: 'summary-root', content: 'rolled' });
+      .mockResolvedValueOnce(batch);
 
     const count = await runSummarizerLoop('loop');
-    expect(count).toBe(1);
-    expect(mcpClient.callTimTool).toHaveBeenCalledWith(
-      expect.anything(),
-      'tim_write_batch_summary',
-      expect.objectContaining({
-        sessionId: 'loop',
-        batchIndex: 1,
-        summary: `[ALL SUMMARIZER CLIs FAILED — main agent please resummarize batch 1]\nQ: Q`,
-        seqFrom: 1,
-        seqTo: 1,
-      }),
-    );
-    expect(mcpClient.callTimTool).toHaveBeenCalledWith(
-      expect.anything(),
-      'tim_rollup_session_summary',
-      { sessionId: 'loop' },
-    );
+    expect(count).toBe(0);
+    const tools = vi.mocked(mcpClient.callTimTool).mock.calls.map(([, tool]) => tool);
+    expect(tools).toEqual(['tim_show_unsummarized']);
     expect(close).toHaveBeenCalled();
   });
 
@@ -84,6 +69,8 @@ describe('runSummarizerLoop', () => {
       .mockResolvedValueOnce(batch)
       .mockRejectedValueOnce(new Error('write failed'))
       .mockRejectedValueOnce(new Error('rollup failed'));
+    vi.spyOn(generateSummaryModule, 'generateSummaryDetailed')
+      .mockResolvedValue({ text: '- summary', status: 'ok' });
 
     await expect(runSummarizerLoop('loop')).rejects.toThrow('write failed');
     expect(close).toHaveBeenCalled();

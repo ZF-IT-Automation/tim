@@ -40,7 +40,7 @@ The server lists 12 tools (a host may prefix the names): `tim_read`, `tim_write`
   file the command wrote (`mcp.installed` in its output) and let the human check the host's MCP server list.
 
 ## No briefing at session start
-Print what the start hook prints: `tim resolve-project --cwd "<session directory>" --walk-up --format directive`
+Print what the start hook prints, up to the last paragraph, which a hook may word as an offer instead of `ACTION:`: `tim resolve-project --cwd "<session directory>" --walk-up --format directive`
 - `TIM project marker detected … This session is bound to TIM project <P> — <name>.` → TIM can brief this
   directory, so the hook did not run. `Agent hooks:` in `tim doctor` shows `✗` or `⚠`, or is absent →
   `tim setup-agent --host <host>`, until it shows `✓ N TIM hook(s) can start`. OpenCode and Gemini CLI get
@@ -53,7 +53,7 @@ Print what the start hook prints: `tim resolve-project --cwd "<session directory
 a turn is logged, else `TIM has no session <id> …`.
 - Hooks do the logging: check `Agent hooks:` as above. OpenCode and Gemini CLI log nothing: save what
   matters with the tim-using skill and close with the tim-handoff skill.
-- A turn is logged only when the session's directory itself holds `.tim-project`, or after
+- A turn is logged only when the session's directory or one above it holds `.tim-project`, or after
   `tim_load_project({ label: "<P>" })` ran in the session → call it; later turns are logged.
 - Logged but not summarized (`pending` in `Memory exchanges:` stays above 0 for days, or `Summarizer:`
   shows `✗` or `⚠`) → the line under `Summarizer:` names cause and config change; the human decides.

@@ -28,6 +28,7 @@ import {
   isCodingNeedsReview,
   isTaskMarker,
   isSecret,
+  hasAncestor,
   taskLastTouch,
 } from 'tim-store';
 import { formatProjectOutput, type ProjectSchema, type FormatProjectOutputOptions } from './project-output.js';
@@ -83,7 +84,7 @@ import { handleTimRemember } from './remember-handler.js';
 import { buildInboxFallbackGuidance } from './session-guidance.js';
 import { formatResumeList, formatResumePayload } from './resume-output.js';
 import { runAutoInit } from './auto-init.js';
-import { applyArgAliases, explainMissingParams } from './arg-aliases.js';
+import { applyArgAliases, explainMissingParams, explainUnknownParams } from './arg-aliases.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -499,8 +500,10 @@ const TimResumeListSchema = z.object({
 // the viewer work is tagged #tim-inspector, so "tim-viewer" found nothing.
 const TimResumeTopicSchema = z.object({
   topic: z.string().describe(
-    'What the topic is called, in the user\'s own words (e.g. "tim viewer", "session continuity"). ' +
-    'Matched against tags and against summary text, so it need not be an existing tag.',
+    'The topic as 8-16 single words: the user\'s own plus the ones a session summary would use. ' +
+    'Summaries are written in ENGLISH, so give the words in English too (e.g. "Anmeldung login auth ' +
+    'sign-in token OAuth password"). Any word may match; the best-ranked sessions are ' +
+    'shown. One word, or an existing tag, finds every session that carries it.',
   ),
   project: z.string().optional()
     .describe('Project label; defaults to the bound project, then to the .tim-project marker at cwd'),
@@ -518,8 +521,8 @@ const TimPreviewBriefingSchema = z.object({
     .describe('Token budget for the rendered preview response; defaults to briefing.maxTokens from config'),
   query: z.string().optional()
     .describe('Optional task query — adds project-scoped context extras without changing binding'),
-  ftsQueryMode: z.enum(['literal', 'or-terms']).optional().default('literal')
-    .describe('How to sanitize query for FTS when selecting task extras'),
+  ftsQueryMode: z.enum(['literal', 'or-terms', 'ranked']).optional()
+    .describe('[deprecated] Leave out: query matches any word, best match first'),
   origin: z.enum(['marker', 'session']).optional()
     .describe('Directive flavour: "marker" (.tim-project) or "session" (TIM session metadata)'),
   cwd: z.string().optional().describe('Directory named in the directive text'),
@@ -532,6 +535,7 @@ const TimSessionResumeSchema = z.object({
 
 const TimShowUnsummarizedSchema = z.object({
   sessionId: z.string(),
+  afterBatch: z.number().int().nonnegative().optional(),
 });
 
 const TimWriteBatchSummarySchema = z.object({
@@ -642,9 +646,9 @@ const TimLoadProjectSchema = z.object({
   tokenBudget: z.number().int().min(1).max(MAX_TOKEN_BUDGET).optional()
     .describe('Token budget for the rendered project brief; defaults to briefing.maxTokens from config'),
   query: z.string().optional()
-    .describe('Optional task query — adds project-scoped context extras inside the brief'),
-  ftsQueryMode: z.enum(['literal', 'or-terms']).optional().default('literal')
-    .describe('How to sanitize query for FTS when selecting task extras'),
+    .describe('Optional task query, a plain sentence or keywords — adds the best-matching project entries inside the brief'),
+  ftsQueryMode: z.enum(['literal', 'or-terms', 'ranked']).optional()
+    .describe('[deprecated] Leave out: query matches any word, best match first'),
   sections: z.array(z.string()).nullable().optional().default(null)
     .describe('Optional section IDs/labels to filter direct children'),
   sessionId: z.string().optional().describe(
@@ -806,9 +810,11 @@ export const TOOL_DEFS: Array<{
   },
   {
     name: 'tim_search',
-    description: 'Search TIM entries using FTS5 full-text search: keywords, "quoted phrases", ' +
-      'prefix*. NOT SQL — no column filters. For a vague query, broaden the keywords ' +
-      'or quote a phrase you remember; for a known label use tim_read directly. Pass tag without query for a pure tag lookup: ' +
+    description: 'Full-text search over TIM entries. Any word may match; entries matching more and rarer ' +
+      'words rank first and recorded chat turns last, so extra words never hide a hit. There are no synonyms and no stemming: put 8-16 words into ' +
+      'ONE query, the terms the entry itself would use, in the user\'s language AND English ("restore Wiederherstellung ' +
+      'backup snapshot kaputt corrupt"). To narrow: "quoted phrase", word1 AND word2, title:word, tags:word; prefix* ' +
+      'covers word forms. For a known label use tim_read directly. Pass tag without query for a pure tag lookup: ' +
       'everything carrying that tag, oldest first. With both, tag filters the ranked results ' +
       'as before. Returns {results, returned, omitted, truncated}; ' +
       'results contain bounded excerpts. Use tim_read for the full body. ' +
@@ -993,7 +999,7 @@ export const TOOL_DEFS: Array<{
     name: 'tim_resume_topic',
     description:
       'Recall what the bound project recorded about a topic, named in plain words rather than as a tag: ' +
-      'the batch summaries matching it, in chronological order across the most recent sessions, the ' +
+      'the best-matching session summaries in chronological order, the ' +
       'tasks/bugs/ideas on the same topic, and — from the newest session that touched it — its handoff ' +
       'note and the turns no summary covers yet. Searches tags and summary text together, so it finds ' +
       'the work even when the tag is spelled differently than the topic. Pure read: binds nothing, ' +
@@ -1005,8 +1011,9 @@ export const TOOL_DEFS: Array<{
   {
     name: 'tim_preview_briefing',
     description:
-      'Show what a session start would say for a project, without starting one: the directive text a ' +
-      'start hook emits plus the delta/update/cadence briefing. Creates no session, writes no marker, ' +
+      'Show where a project stands without starting a session: the previous session, open work and the ' +
+      'delta/update/cadence briefing. The text of a start hook differs: it lists the titles of recorded ' +
+      'entries instead of the previous session. Creates no session, writes no marker, ' +
       'runs no configured hooks — use it to inspect a briefing, not to begin work.',
     schema: TimPreviewBriefingSchema,
     // The update check may stamp updateCheckLastAt into ~/.tim/config.json; the database is untouched.
@@ -1191,7 +1198,7 @@ async function resolveBriefingQueryExtras(
   store: TimStore,
   projectLabel: string,
   query: string | undefined,
-  ftsQueryMode: 'literal' | 'or-terms',
+  ftsQueryMode: Parameters<typeof searchTaskBriefingExtras>[3],
 ): Promise<Entry[]> {
   if (!query?.trim()) return [];
   return searchTaskBriefingExtras(store, projectLabel, query, ftsQueryMode);
@@ -1434,26 +1441,13 @@ function countDescendants(store: TimStore, id: string): number {
   const row = store.getDb().prepare(`
     WITH RECURSIVE descendants(id) AS (
       SELECT id FROM entries WHERE parent_id = ? AND tombstoned_at IS NULL
-      UNION ALL
+      UNION -- not UNION ALL: must end on a parent cycle
       SELECT e.id FROM entries e JOIN descendants d ON e.parent_id = d.id
       WHERE e.tombstoned_at IS NULL
     )
-    SELECT COUNT(*) AS count FROM descendants
-  `).get(id) as { count: number };
+    SELECT COUNT(*) AS count FROM descendants WHERE id != ?
+  `).get(id, id) as { count: number };
   return row.count;
-}
-
-function isDescendantOf(store: TimStore, maybeDescendantId: string, ancestorId: string): boolean {
-  const row = store.getDb().prepare(`
-    WITH RECURSIVE ancestors(id, parent_id) AS (
-      SELECT id, parent_id FROM entries WHERE id = ?
-      UNION ALL
-      SELECT e.id, e.parent_id FROM entries e JOIN ancestors a ON e.id = a.parent_id
-      WHERE e.tombstoned_at IS NULL
-    )
-    SELECT 1 AS found FROM ancestors WHERE id = ? LIMIT 1
-  `).get(maybeDescendantId, ancestorId) as { found: number } | undefined;
-  return !!row;
 }
 
 async function dryRunMove(store: TimStore, id: string, newParentId: string | null, order?: number): Promise<Record<string, unknown>> {
@@ -1464,7 +1458,7 @@ async function dryRunMove(store: TimStore, id: string, newParentId: string | nul
   const nextParent = newParentId ? await store.read(newParentId, { includeChildren: false }) : null;
   if (newParentId && !nextParent) throw new Error(`parent not found: ${newParentId}`);
 
-  const cycleRisk = newParentId ? (newParentId === id || isDescendantOf(store, newParentId, id)) : false;
+  const cycleRisk = newParentId ? (newParentId === id || hasAncestor(store.getDb(), newParentId, id)) : false;
   const nextDepth = nextParent ? Math.min(nextParent.depth + 1, 5) : 1;
   return {
     wouldMove: entry.parentId !== (newParentId ?? null) || order !== undefined,
@@ -1844,7 +1838,8 @@ async function applyWith(
   if (ftsTerms.length > 0) {
     const hitIds = new Set<string>();
     for (const q of ftsTerms) {
-      const hits = await store.searchFts(q, 1000);
+      // A filter, not a question: every word has to be there.
+      const hits = await store.searchFts(q, 1000, { ftsQueryMode: 'literal' });
       for (const e of hits) hitIds.add(e.id);
     }
     result = result.filter(e => hitIds.has(e.id));
@@ -1986,29 +1981,31 @@ const DB_PATH = process.env.TIM_DB_PATH || loadConfig().dbPath || process.env.HO
 // - the HTTP endpoint (/mcp) is the cross-process path; stdio is for
 //   in-process use (e.g. tests, tim-summarizer child processes)
 
-if (!CLI.http) {
-  // Binary-write guard: refuse to start if DB is not a valid SQLite file.
-  if (!process.env.HERMES_SKIP_DB_GUARD && fs.existsSync(DB_PATH)) {
-    try {
-      const fd = fs.openSync(DB_PATH, 'r');
-      const header = Buffer.alloc(16);
-      fs.readSync(fd, header, 0, 16, 0);
-      fs.closeSync(fd);
-      if (header.toString('utf8', 0, 15) !== 'SQLite format 3') {
-        const msg = `FATAL: ${DB_PATH} is not a valid SQLite database (header corruption).\n` +
-          `This can happen from accidental binary edits, disk-full mid-write, or OOM kills.\n` +
-          `To recover: run \'tim restore --list\' to see available snapshots, then \'tim restore\'.\n` +
-          `If you are certain the file is valid, set HERMES_SKIP_DB_GUARD=1 to bypass this check.`;
-        console.error(msg);
-        process.exit(1);
-      }
-    } catch (e: any) {
-      console.error(`FATAL: cannot read DB header: ${e.message}`);
-      if (!process.env.HERMES_SKIP_DB_GUARD) process.exit(1);
+/**
+ * Binary-write guard: exit with the way out when the DB is not a valid SQLite file.
+ * A function, not import-time code: the CLI imports this module, and `tim restore`,
+ * which the message names, has to start on exactly such a file.
+ */
+export function exitOnDamagedDb(): void {
+  if (process.env.HERMES_SKIP_DB_GUARD || !fs.existsSync(DB_PATH)) return;
+  try {
+    const fd = fs.openSync(DB_PATH, 'r');
+    const header = Buffer.alloc(16);
+    fs.readSync(fd, header, 0, 16, 0);
+    fs.closeSync(fd);
+    if (header.toString('utf8', 0, 15) !== 'SQLite format 3') {
+      const msg = `FATAL: ${DB_PATH} is not a valid SQLite database (header corruption).\n` +
+        `This can happen from accidental binary edits, disk-full mid-write, or OOM kills.\n` +
+        `To recover: run \'tim restore --list\' to see available snapshots, then \'tim restore\'.\n` +
+        `If you are certain the file is valid, set HERMES_SKIP_DB_GUARD=1 to bypass this check.`;
+      console.error(msg);
+      process.exit(1);
     }
+  } catch (e: any) {
+    console.error(`FATAL: cannot read DB header: ${e.message}`);
+    process.exit(1);
   }
 }
-
 
 let store: TimStore;
 let sessions: SessionManager;
@@ -2150,6 +2147,15 @@ async function writeEntry(
       };
     }
     writeOpts.parentId = sr.id;
+  }
+
+  // projectId alone names no section; the entry used to land outside every project.
+  if (!writeOpts.parentId && !parentTitle && projectId) {
+    return {
+      ok: false,
+      message: `projectId alone does not place an entry: pass where:"${projectId}/<Section>", ` +
+        `e.g. where:"${projectId}/Decisions". The entry was not written.`,
+    };
   }
 
   if (!writeOpts.parentId && parentTitle) {
@@ -2558,13 +2564,18 @@ export function createMcpServer(
     const s = getStore();
     const { name, arguments: rawArgs } = request.params;
     const args = applyArgAliases(name, rawArgs);
-    scheduleAutoSync(name, s);
     // The summarizer reads whole sessions through these two; blanked turns would break its run.
     const readsSessions = name === 'tim_show_unsummarized' || name === 'tim_show_all_unsummarized';
     const formatToolResponse = (payload: unknown) =>
       formatPayload(readsSessions ? payload : maskSecretEntries(s, payload));
 
     try {
+      // Thrown, so the refusal is logged below: that log is where aliases come from.
+      const def = TOOL_DEFS.find(d => d.name === name);
+      const unknownParams = def && explainUnknownParams(name, def.schema, args);
+      if (unknownParams) throw new Error(unknownParams);
+      scheduleAutoSync(name, s);
+
       switch (name) {
         case 'tim_read': {
           const {
@@ -3715,7 +3726,7 @@ export function createMcpServer(
               id: 'preview-directive',
               priority: BRIEFING_PRIORITY.header,
               order: 10,
-              lines: ['', '── directive (what a start hook emits) ──', preview.directive],
+              lines: ['', '── directive ──', preview.directive],
             },
             {
               id: 'preview-briefing',
@@ -3770,8 +3781,8 @@ export function createMcpServer(
         }
 
         case 'tim_show_unsummarized': {
-          const { sessionId } = TimShowUnsummarizedSchema.parse(args);
-          const batch = await getSessions().showUnsummarized(sessionId);
+          const { sessionId, afterBatch } = TimShowUnsummarizedSchema.parse(args);
+          const batch = await getSessions().showUnsummarized(sessionId, afterBatch);
           return {
             content: [{ type: 'text', text: formatToolResponse(batch) }],
           };
@@ -4301,6 +4312,7 @@ export async function startServer(): Promise<void> {
     return;
   }
 
+  exitOnDamagedDb();
   await startProcess();
   // Both eras on one pipe: a client that opens with `initialize` is served as
   // before, a 2026-07-28 client gets server/discover and stateless requests.

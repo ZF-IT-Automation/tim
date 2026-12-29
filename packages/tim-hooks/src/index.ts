@@ -62,7 +62,7 @@ export {
   type ClaudeStopResult,
 } from './claude-stop.js';
 
-export { ensureHookSession } from './hook-session.js';
+export { ensureHookSession, findHookMarker } from './hook-session.js';
 
 export {
   runCodexNotify,
@@ -110,6 +110,7 @@ export {
 } from './marker.js';
 
 export { collectDirectiveBriefing, clampSummary, recentExchanges, formatOpenWorkLines, buildNowBlock, countProjectOpenTasks, countProjectOpenBugs, staleOpenTaskIds } from './session-briefing.js';
+export { collectTitleIndex, renderTitleIndex, START_TEXT_MAX_BYTES, type TitleGroup } from './title-index.js';
 export { isSubstantiveSession, SUBSTANTIVE_MIN_EXCHANGES } from 'tim-store';
 
 export {

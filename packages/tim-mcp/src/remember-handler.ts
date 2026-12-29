@@ -9,6 +9,7 @@ import {
 } from 'tim-core';
 import type { TimStore } from 'tim-store';
 import { dedupeById, expandQueryVariants } from './query-variants.js';
+import { placeTurnsLast, searchTurnsLast } from './tim-search-tool.js';
 
 export interface TimRememberOptions {
   query: string;
@@ -241,6 +242,8 @@ function spawnRememberSubprocessImpl(
       stderr += chunk.toString();
     });
 
+    // Exited before reading its input: 'close' reports it; unhandled, EPIPE would end the MCP server.
+    child.stdin.on('error', () => {});
     child.stdin.write(JSON.stringify(input));
     child.stdin.end();
 
@@ -346,15 +349,17 @@ export async function handleTimRemember(
 
   const ftsHits = await Promise.all(
     variants.map((query) =>
-      store.search({
+      searchTurnsLast(store, {
         query,
         topK: opts.topK * 4,
         searchType: 'fts',
+        ftsQueryMode: 'ranked',
       }),
     ),
   );
   let deduped = dedupeById(ftsHits.flat());
   deduped = filterByProjectScope(store, deduped, opts.projectScope);
+  deduped = placeTurnsLast(deduped, deduped.length); // one variant's turns stand before the next one's entries
   auditParts.push(`fts=${deduped.length}`);
 
   if (deduped.length === 0) {
@@ -378,7 +383,7 @@ export async function handleTimRemember(
     }));
   }
 
-  const topCandidates = deduped.slice(0, 30);
+  const topCandidates = placeTurnsLast(deduped, 30);
   const candidatesForRerank = await prefetchCandidates(store, topCandidates);
   const candidatesMap = new Map(candidatesForRerank.map((candidate) => [candidate.id, candidate]));
 

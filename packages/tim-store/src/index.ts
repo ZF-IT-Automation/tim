@@ -187,7 +187,7 @@ export {
   KIND_COMMIT,
   COMMIT_TAG,
 } from './commit-tree.js';
-export { CurateManager, type UpdateManyFlags } from './curate.js';
+export { CurateManager, hasAncestor, type UpdateManyFlags } from './curate.js';
 export {
   ConsolidationManager,
   type ConsolidationCandidate,
@@ -211,6 +211,14 @@ export {
   type SummarySkipReason,
   type SummarySkipped,
 } from './summary-skipped.js';
+export {
+  SUMMARY_RETRY_MS,
+  clearSummaryFailure,
+  isDegradedSummary,
+  readSummaryFailure,
+  recordSummaryFailure,
+  type SummaryFailure,
+} from './summary-failure.js';
 export { formatEntryId, sessionShortFromMetadata } from './entry-id.js';
 export {
   ackStaging,

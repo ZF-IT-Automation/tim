@@ -32,6 +32,7 @@ export {
   type MemoryCoverageLatestRollup,
   type MemoryCoverageWorkState,
   type MemorySummaryCoverageReport,
+  type MemorySummaryWaiting,
   type MemorySyncTelemetryState,
   type MemorySyncTelemetryReport,
   type MemoryHealthReport,
@@ -148,14 +149,18 @@ export interface SearchOptions {
   /** Filter resolved task/bug status before ranking/limiting. */
   status?: string;
   /**
-   * FTS query sanitization mode. `literal` (default) quotes all user tokens;
-   * `or-terms` preserves OR between quoted prompt-recall terms.
+   * FTS query sanitization mode. `literal` (default) quotes all user tokens and
+   * requires every one of them; `or-terms` preserves OR between quoted
+   * prompt-recall terms; `ranked` (what the tools use) matches any word and lets
+   * bm25 order the hits.
    */
-  ftsQueryMode?: 'literal' | 'or-terms';
+  ftsQueryMode?: 'literal' | 'or-terms' | 'ranked';
   /** Drop these metadata.kind values in SQL, before the limit
    *  (post-filtering starves real hits).
    *  Commit entries are already omitted; this list is unioned with that default. */
   excludeKinds?: string[];
+  /** Only these metadata.kind values, in SQL before the limit. */
+  includeKinds?: string[];
   /**
    * Include git commit entries (metadata.kind "commit"). Omitted by default —
    * they are recorded for last-activity, and git log already has the same text.

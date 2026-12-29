@@ -39,8 +39,8 @@ session-start text names it and every `tim_load_project` result starts with it.
    - `Checkpoint saved · session <id> (from …) · project <P> · handoff note <n> chars · …`: saved.
      Another project in that line: `tim_load_project({ label: "<P>", sessionId: "<id>" })`, save again.
    - `No session id …` is normal outside Claude Code. Look your id up (a guessed id puts the note
-     on another session): `tim_search({ query: "<a few exact words of an earlier user message in
-     this conversation>", root: "<P>" })`, take the result that shows that message (`metadata.kind:
+     on another session): `tim_search({ query: "\"<a few consecutive words of an earlier user message in
+     this conversation>\"", root: "<P>" })`, take the result that shows that message (`metadata.kind:
      "exchange"`), `tim_read({ id: "<its id>", includeChildren: false })`, read
      `metadata.sessionId`. Save again with `--session <that id>` added.
    - No such result for two different messages: this host logs no sessions, no note can be saved.

@@ -186,9 +186,8 @@ describe('tim hook claude-stop', () => {
     expect(await checkpointCount()).toBe(1);
   });
 
-  it('logs a bound session when cwd drifted into a markerless child, and stays silent when unbound', async () => {
+  it('logs a bound session when cwd drifted out of every marked directory, and stays silent when unbound', async () => {
     await seedProject('P0001');
-    writeMarker(cwd, 'P0001');
     const child = path.join(cwd, 'packages');
     fs.mkdirSync(child);
     const store = new TimStore(dbPath);
@@ -218,6 +217,112 @@ describe('tim hook claude-stop', () => {
     expect((await deriveCounters(check, 'bound-stop')).exchangeCount).toBe(1);
     expect((await check.read('bound-stop'))?.metadata.project_ref).toBe('P0001');
     check.close();
+  });
+
+  describe('a turn is filed where the start briefing says the session is bound', () => {
+    let deep: string;
+    let turn = 0;
+
+    beforeEach(async () => {
+      await seedProject('P0001');
+      await seedProject('P0002');
+      deep = path.join(cwd, 'sub', 'deep');
+      fs.mkdirSync(deep, { recursive: true });
+    });
+
+    function stop(sessionId: string, dir: string, sub = 'claude-stop'): void {
+      turn += 1;
+      const result = sub === 'codex-notify'
+        ? spawnSync(process.execPath, [CLI, 'hook', sub, JSON.stringify({
+            type: 'agent-turn-complete', 'thread-id': sessionId, 'turn-id': `t-${turn}`, cwd: dir,
+            'input-messages': [`ask ${turn}`], 'last-assistant-message': 'reply',
+          })], { cwd, encoding: 'utf8', env: { ...process.env, HOME: home, TIM_DB_PATH: dbPath } })
+        : run({
+            session_id: sessionId,
+            transcript_path: writeTranscript([
+              { type: 'user', uuid: `u-${turn}`, message: { role: 'user', content: `ask ${turn}` } },
+              { type: 'assistant', uuid: `a-${turn}`, message: { role: 'assistant', content: 'reply' } },
+            ]),
+            ...(sub === 'cursor-stop' ? { workspace_roots: [dir], cursor_version: '1' } : { cwd: dir }),
+          }, {}, sub);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe('');
+    }
+
+    /** `project_ref` and turn count, or null when the session was never stored. */
+    async function stored(sessionId: string): Promise<{ project: unknown; turns: number } | null> {
+      const store = new TimStore(dbPath);
+      try {
+        const session = await store.read(sessionId);
+        if (!session) return null;
+        return {
+          project: session.metadata.project_ref,
+          turns: (await deriveCounters(store, sessionId)).exchangeCount,
+        };
+      } finally {
+        store.close();
+      }
+    }
+
+    const briefing = (dir: string): string =>
+      run({ session_id: 'briefed', cwd: dir }, {}, 'claude-session-start').stdout;
+
+    it.each(['claude-stop', 'cursor-stop', 'codex-notify'])('%s stores a session started in sub/deep', async (sub) => {
+      writeMarker(cwd, 'P0001');
+      expect(briefing(deep)).toContain('P0001');
+      stop('deep-sess', deep, sub);
+      expect(await stored('deep-sess')).toEqual({ project: 'P0001', turns: 1 });
+    });
+
+    it('stores the first turn when cwd drifted into a subdirectory during it', async () => {
+      writeMarker(cwd, 'P0001');
+      stop('drift-sess', deep);
+      stop('drift-sess', cwd);
+      expect(await stored('drift-sess')).toEqual({ project: 'P0001', turns: 2 });
+    });
+
+    it('uses the marker of the subdirectory over the one above it', async () => {
+      writeMarker(cwd, 'P0001');
+      writeMarker(path.join(cwd, 'sub'), 'P0002');
+      expect(briefing(deep)).toContain('P0002');
+      stop('nested-sess', deep);
+      expect(await stored('nested-sess')).toEqual({ project: 'P0002', turns: 1 });
+    });
+
+    it('keeps a bound session on its project when cwd is in another marked directory', async () => {
+      writeMarker(cwd, 'P0001');
+      writeMarker(deep, 'P0002');
+      stop('bound-sess', cwd);
+      stop('bound-sess', deep);
+      expect(await stored('bound-sess')).toEqual({ project: 'P0001', turns: 2 });
+    });
+
+    it('treats a nested git repository without a marker like the start hook does', async () => {
+      writeMarker(cwd, 'P0001');
+      fs.mkdirSync(path.join(deep, '.git'));
+      expect(briefing(deep)).toContain('P0001');
+      stop('git-sess', deep);
+      expect(await stored('git-sess')).toEqual({ project: 'P0001', turns: 1 });
+    });
+
+    it('stores nothing without any marker, below .tim-ignore, or below a marker in the home directory', async () => {
+      expect(briefing(deep)).toBe('');
+      stop('no-marker', deep);
+      expect(await stored('no-marker')).toBeNull();
+
+      writeMarker(home, 'P0001');
+      const belowHome = path.join(home, 'elsewhere');
+      fs.mkdirSync(belowHome);
+      expect(briefing(belowHome)).toBe('');
+      stop('below-home', belowHome);
+      expect(await stored('below-home')).toBeNull();
+
+      writeMarker(cwd, 'P0001');
+      fs.writeFileSync(path.join(cwd, 'sub', '.tim-ignore'), '');
+      expect(briefing(deep)).toBe('');
+      stop('ignored', deep);
+      expect(await stored('ignored')).toBeNull();
+    });
   });
 
   it('fail-soft: malformed JSON, missing marker, and stop_hook_active produce exit 0 with no stdout', async () => {

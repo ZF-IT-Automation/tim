@@ -234,8 +234,13 @@ tim resolve-project --cwd ~/projects/tim --format json
 tim resolve-project --cwd ~/projects/tim --format directive
 # 📍 TIM project marker detected (.tim-project in ...)
 # This session is bound to TIM project P9999.
-# ACTION: call tim_load_project(label="P9999") now...
+# ── Recorded in this project (titles only, newest first) ── ...
+# ACTION: call tim_load_project(label="P9999") once to bind this session...
 ```
+
+The start hooks (`tim hook claude-session-start`, `tim hook agent-session-start`) print the same text, but
+only offer `tim_load_project` where a turn-end hook binds the session. Content and limits:
+[Session-start hook budget](task-aware-briefing.md#session-start-hook-budget).
 
 ---
 
@@ -542,6 +547,15 @@ restore: refusing to overwrite DB modified 38m ago (safety threshold 60m)
 current db: <home>/.tim/tim.db
 use --force to override (NOT recommended unless you know what you are doing)
 ```
+
+The snapshot is checked first (`quick_check`); a damaged one stops the restore
+before anything changes. The live DB is then copied to
+`~/.tim/snapshots/pre-restore-<ms>.db`, including writes still in its WAL, and that
+copy is checked too. If it cannot be made, for example because another program has the
+DB locked, the restore stops and the live DB stays as it was. To undo a restore: `tim restore --force --from <that file>`. A live DB
+that is itself damaged is kept byte for byte (`.db` and `.db-wal`) instead. The copy
+is skipped, with a warning, when it would leave less than 1 GB free or the live DB
+is over 512 MB and over four times the size of the snapshot.
 
 **Flags:**
 
@@ -974,8 +988,8 @@ Again, search is primarily an MCP tool, but you can use `tim doctor` and
 tim stats | jq '.topTags'
 
 # Use the MCP tools via a configured client:
-#   tim_search(query="bug fix", project="P0062")
-#   tim_search(tags=["#exchange"], limit=10)
+#   tim_search(query="bug fix", root="P0062")
+#   tim_search(tag="#exchange", topK=10)
 ```
 
 ### How to write a new entry

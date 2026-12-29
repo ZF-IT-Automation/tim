@@ -1,6 +1,6 @@
-import type { Entry } from 'tim-core';
+import type { Entry, SearchOptions } from 'tim-core';
 import type { TimStore } from 'tim-store';
-import { CHARS_PER_TOKEN } from 'tim-store';
+import { CHARS_PER_TOKEN, KIND_EXCHANGE } from 'tim-store';
 import {
   boundRenderedText,
   chargePartialTokens,
@@ -26,7 +26,7 @@ export type BriefingPriority = typeof BRIEFING_PRIORITY[keyof typeof BRIEFING_PR
 export interface TaskAwareBriefingOptions {
   tokenBudget: number;
   query?: string;
-  ftsQueryMode?: 'literal' | 'or-terms';
+  ftsQueryMode?: SearchOptions['ftsQueryMode'];
   /** When false, skip query-driven extras (legacy callers). */
   includeQueryExtras?: boolean;
 }
@@ -398,7 +398,7 @@ export async function searchTaskBriefingExtras(
   store: TimStore,
   projectLabel: string,
   query: string,
-  ftsQueryMode: 'literal' | 'or-terms' = 'literal',
+  ftsQueryMode: SearchOptions['ftsQueryMode'] = 'ranked',
   topK = 5,
 ): Promise<Entry[]> {
   const q = query.trim();
@@ -410,6 +410,7 @@ export async function searchTaskBriefingExtras(
     topK,
     searchType: 'fts',
     ftsQueryMode,
+    excludeKinds: [KIND_EXCHANGE], // an earlier prompt in similar words is no context
   });
   return hits.filter(e => e.metadata.kind !== 'project');
 }

@@ -6,7 +6,7 @@
 const ISO_DATE = /\d{4}-\d{2}-\d{2}/;
 const STALE_DAYS = 14;
 const STALE_ACTIVE_DAYS = 7;
-const DIRECTIVE_BUDGET = 4 * 1024;
+const DIRECTIVE_BUDGET = 9300;
 const LOAD_BUDGET = 12 * 1024;
 
 function result(id, hard, pass, value, detail, na = false) {

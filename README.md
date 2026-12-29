@@ -142,9 +142,9 @@ tim_write({
   "metadata":{"type":"decision"}
 })
 
-tim_search({"query":"SQLite","root":"P0001"})
+tim_search({"query":"SQLite database storage choice","root":"P0001"})
 tim_read({"id":"<entry-id>","include_body":true})
-tim_resume_topic({"topic":"storage decisions","project":"P0001"})
+tim_resume_topic({"topic":"storage database SQLite schema migration backup","project":"P0001"})
 tim_guard({"action":"migrate the database","project":"P0001"})
 ```
 
@@ -204,16 +204,19 @@ TIM runs fully without it. With a key for [Jev](https://openrouter.ai/typesafe/j
 (TypeSafe's decision model, via OpenRouter, fractions of a cent per call), four
 places add a fast relevance judgement on top of what they already do, and a fifth is opt-in:
 
-- `tim_resume_topic` also finds sessions that describe the topic in other words.
+- `tim_resume_topic` checks sessions that share only some words with the topic, instead of keeping the six best-ranked.
 - The summarizer skips the LLM call for trivial one- or two-exchange sessions.
 - `tim_find_duplicates` queues only pairs Jev confirms as the same fact.
 - `tim_show` with `with: "looks-done"` suggests open tasks the evidence says are done.
 - Opt-in with `"hooks": {"promptSubmit": {"jev": true}}` in `~/.tim/config.json`: the
   "TIM erinnert" reminders before each Claude Code prompt keep only the entries Jev judges
-  relevant (often none) and show their most relevant bullet or sentence instead of the
-  first 120 characters. Each prompt goes to OpenRouter together with up to 12 matching
-  memory entries (from every project when the directory has no `.tim-project` marker;
-  entries marked secret are never sent). One Jev call per candidate, about 0.5 s per prompt.
+  relevant (often none) and show their most relevant bullet or sentence. Without Jev an entry
+  of up to 700 characters is shown whole and a longer one with up to 700 characters from its
+  best-matching passage on. Either way a line that leaves something out ends in
+  `[cut, whole entry: tim_read({ id: "<id>", include_body: true })]`. With Jev each prompt goes
+  to OpenRouter together with up to 12 matching memory entries (from every project when the
+  directory has no `.tim-project` marker; entries marked secret are never sent). One Jev call
+  per candidate, about 0.5 s per prompt.
 
 Put the key in `JEV_API_KEY` or in `~/.config/jev/env` (`JEV_API_KEY=sk-or-...`).
 Without a key, or when Jev does not answer, every one of these behaves exactly as

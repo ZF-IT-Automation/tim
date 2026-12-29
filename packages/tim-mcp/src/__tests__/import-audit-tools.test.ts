@@ -225,4 +225,20 @@ describe('hmem import audit MCP tools', () => {
     const readBack = parsePayload(await client.callTool('tim_read', { id: entry.id }));
     expect(readBack.entry.parentId).toBeNull();
   });
+
+  it('tim_move_entry under a descendant is an error, and the dry run says so first', async () => {
+    const parent = parsePayload(await client.callTool('tim_write', { content: 'Parent', force: true }));
+    const child = parsePayload(await client.callTool('tim_write', { content: 'Child', parentId: parent.id }));
+
+    const plan = parsePayload(await client.callTool('tim_dry_run_move', { id: parent.id, newParentId: child.id }));
+    expect(plan).toMatchObject({ cycleRisk: true, descendantCount: 1 });
+
+    const moved = await client.callTool('tim_move_entry', { id: parent.id, newParentId: child.id });
+    expect(moved.result?.isError).toBe(true);
+    expect(moved.result?.content[0]?.text).toContain('descendant');
+
+    // The server still answers, and nothing moved.
+    const readBack = parsePayload(await client.callTool('tim_read', { id: parent.id }));
+    expect(readBack.entry.parentId).toBeNull();
+  });
 });

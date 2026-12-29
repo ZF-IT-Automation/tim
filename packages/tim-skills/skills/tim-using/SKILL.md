@@ -7,9 +7,9 @@ description: Gives the everyday rules for TIM project memory - which section an 
 
 `<P>` is the project label, like `P0042`: the session-start text names it (`bound to TIM project …`),
 else it is `"project"` in the `.tim-project` file of the working directory; neither → ask the human
-(a new project: the tim-new-project skill). Once per session `tim_load_project({ label: "<P>" })`
-binds the session and returns the brief with rules and open work; call it before your first write
-if it has not run. Write each decision, bug, task and finished piece of work when it happens; nothing else saves it.
+(a new project: the tim-new-project skill). It also lists titles of rules, decisions, learnings and bugs: get the text
+with `tim_search` before you act on one (global rules: without `root`; an excerpt ending in `…` is cut: `tim_read({ id: "<id>", include_body: true })`). `tim_load_project({ label: "<P>" })` binds the session and returns the full brief;
+call it when the start text says ACTION or is missing, or to continue earlier work. Write each decision, bug, task and finished piece of work when it happens; nothing else saves it.
 
 ## Save
 
@@ -54,20 +54,20 @@ Pass one of these to `tim_update({ id: "<id>", … })`:
 
 - by id: `tim_read({ id: "<id>", include_body: true })`; a whole section: `tim_read({ project: "<P>", section: "Decisions" })`
 - open tasks: `tim_show({ what: "tasks", root: "<P>", with: "open" })`; open bugs, ideas: `what: "bugs"`, `what: "ideas"`
-- a subject, by word or by tag: `tim_search({ query: "cache", root: "<P>" })`, `tim_search({ tag: "#cache", root: "<P>" })`
+- a subject, by words or by tag: `tim_search({ query: "cache stale TTL", root: "<P>" })`, `tim_search({ tag: "#cache", root: "<P>" })`
 - recorded failures before a risky step (deploy, migration, bulk delete): `tim_show({ what: "learnings",
   root: "all", with: "<word for the step>" })`, then `what: "errors"`; an empty list means nothing recorded, not safe
 - what earlier sessions did on a subject: the tim-continue skill
 
-`tim_search` matches whole words and needs every word of the query: `caching` misses an entry that
-says `cache`, and `*` or `OR` widen nothing. Without `root` it covers all projects. Zero hits → one
-word, then its other forms (`cache`, `cached`), then the tag, then the section read. Still nothing
-→ ask the human and say what you searched.
+`tim_search` takes any word and ranks entries matching more and rarer words first, recorded chat turns last: put 8-16 words into one query, the
+terms the entry would use, synonyms, English and the human's language. Words match whole; `cach*` covers `cache` and
+`caching`. To narrow: `"exact phrase"`, `word1 AND word2`, `title:word`, `tags:word`. Late hits may share one word only:
+judge them by their text. Without `root` it covers all projects. No fitting hit → other words once, then the section read.
+Still nothing → ask the human and say what you searched.
 
 `tim_remember({ query: "…" })` is listed only after the human sets `"mcp": { "tools": "all" }` in `~/.tim/config.json`
-or env `TIM_MCP_TOOLS=all` and reconnects the TIM MCP server. It runs the word search over all projects (`caching`
-still misses `cache`) and has a model rank the hits by meaning: costs a model call, worth it when one word returns
-more hits than you can read. Unranked when `fallback_used` in the result is not `"none"`.
+or env `TIM_MCP_TOOLS=all` and reconnects the TIM MCP server. It runs the word search over all projects
+and has a model rank the hits by meaning, for one model call. Unranked when `fallback_used` in the result is not `"none"`.
 
 ## A recorded decision changes
 

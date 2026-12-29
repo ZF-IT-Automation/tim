@@ -130,17 +130,21 @@ describe('tim hook prompt-submit', () => {
     expect(result.stdout).not.toContain('Foreign dominance');
   });
 
-  it('neither walks up to a parent marker nor searches every project without one', async () => {
+  it('recalls from the project of the marker above cwd, and from no project without one', async () => {
     const child = path.join(cwd, 'child');
     fs.mkdirSync(child);
     await seedProject('P0001', 'Needle parent memory\nParent-scoped context.');
     await seedProject('P0002', 'Needle global memory\nGlobal context stays out.');
+
+    const unbound = run({ session_id: 's-child', prompt: 'Needle', cwd: child });
+    expect(unbound.status, unbound.stderr).toBe(0);
+    expect(unbound.stdout).toBe('');
+
     writeMarker(cwd, 'P0001');
-
     const result = run({ session_id: 's-child', prompt: 'Needle', cwd: child });
-
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toBe('');
+    expect(result.stdout).toContain('Needle parent memory');
+    expect(result.stdout).not.toContain('Needle global memory');
   });
 
   it("scopes recall to the session's bound project when cwd has drifted into a subdirectory", async () => {

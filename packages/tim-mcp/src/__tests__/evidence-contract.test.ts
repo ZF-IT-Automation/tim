@@ -124,7 +124,7 @@ describe('memory evidence contract (#35)', () => {
 
     const stillThere = await client.callTool('tim_read', { id: markerId });
     expect(stillThere.result?.isError).toBeFalsy();
-    const search = await client.callTool('tim_search', { query: 'Good note', project: 'P3500', topK: 5 });
+    const search = await client.callTool('tim_search', { query: 'Good AND note', project: 'P3500', topK: 5 });
     const hits = JSON.parse(search.result!.content![0].text);
     expect(hits.results ?? hits).toEqual([]);
   });

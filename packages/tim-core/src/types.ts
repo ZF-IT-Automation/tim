@@ -187,6 +187,16 @@ export type MemoryCoverageWorkState =
   | 'pending'
   | 'unknown';
 
+/** Exchanges whose summarizer run failed or was given up — skipped sessions included. */
+export interface MemorySummaryWaiting {
+  exchangeCount: number;
+  sessionCount: number;
+  /** Creation time of the oldest waiting exchange. */
+  since: string | null;
+  lastError: string | null;
+  lastErrorAt: string | null;
+}
+
 export interface MemorySummaryCoverageReport {
   workState: MemoryCoverageWorkState;
   observedExchangeCount: number;
@@ -205,6 +215,8 @@ export interface MemorySummaryCoverageReport {
   coveredRangesTruncated: boolean;
   latestBatchSummary: MemoryCoverageLatestBatchSummary | null;
   latestRollup: MemoryCoverageLatestRollup | null;
+  /** Absent when no summarizer run failed. */
+  waiting?: MemorySummaryWaiting;
 }
 
 export type MemorySyncTelemetryState =

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { sweepIdleSessions } from '../session-hooks.js';
+import { maybeSpawnSummarizer, sweepIdleSessions } from '../session-hooks.js';
 import { readSummarizerHealth, summarizerHealthLines } from '../summarizer-health.js';
 import { writeMarker, releaseLock } from '../marker.js';
 import { runCheckpointWithSummarizerSpawn, runSessionEnd } from '../checkpoint.js';
@@ -12,6 +12,8 @@ import {
   computeMemoryHealth,
   findChildByKind,
   KIND_SUMMARY_ROOT,
+  recordSummaryFailure,
+  SUMMARY_RETRY_MS,
 } from 'tim-store';
 
 const TEST_ROOT = path.join(os.tmpdir(), 'tim-idle-sweep');
@@ -118,16 +120,14 @@ describe('sweepIdleSessions (criteria 5–9, 13)', () => {
     const spawn = vi.fn();
     const results = await sweepIdleSessions(store, { spawn, now, idleMinutes: 15 });
 
-    // A bound session needs no marker in its cwd (follow the work).
-    expect(spawn).toHaveBeenCalledTimes(2);
-    const spawned = results.filter(r => r.reason === 'spawned').map(r => r.sessionId).sort();
-    expect(spawned).toEqual(['idle-s', 'nomarker-s']);
-
-    const errors = store.getDb().prepare(
-      `SELECT error FROM error_log WHERE tool = 'idle_sweep'`,
-    ).all() as Array<{ error: string }>;
-    expect(errors).toHaveLength(1);
-    expect(errors[0]!.error).toContain('does not exist');
+    // A bound session needs no marker in its cwd (follow the work), nor a folder that still
+    // exists: a removed worktree is swept from the home directory.
+    expect(spawn.mock.calls.map(([r]) => [r.sessionId, r.cwd]).sort()).toEqual([
+      ['idle-s', idleDir],
+      ['missing-s', os.homedir()],
+      ['nomarker-s', noMarkerDir],
+    ]);
+    expect(results.find(r => r.sessionId === 'fresh-s')?.reason).toBe('not-idle');
   });
 
   it('criterion 9: caps spawns at maxSpawnsPerPass across distinct cwds', async () => {
@@ -642,5 +642,34 @@ describe('summarizerHealthLines', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('7 exchange(s) in 2 session(s)');
     expect(lines[0]).toContain('spawn node ENOENT');
+  });
+});
+
+describe('backoff after a failed summarizer run', () => {
+  it('does not call the chain again on every turn, and retries after the pause', async () => {
+    fs.mkdirSync(TEST_ROOT, { recursive: true });
+    const dir = fs.mkdtempSync(path.join(TEST_ROOT, 'backoff-'));
+    const store = new TimStore(':memory:');
+    const sessions = new SessionManager(store);
+    try {
+      await store.createProject('P0100');
+      await startSession(sessions, store, {
+        sessionId: 'dead-s', projectId: 'P0100', cwd: dir, backdateTo: '2026-01-01T10:00:00.000Z',
+      });
+      await recordSummaryFailure(store, 'dead-s', 'claude/haiku: exit=1');
+      const spawn = vi.fn();
+      const opts = { spawn, sessionId: 'dead-s', batchFull: true };
+
+      expect((await maybeSpawnSummarizer(store, dir, opts)).reason).toBe('backoff');
+      const swept = await sweepIdleSessions(store, { spawn });
+      expect(swept).toContainEqual({ sessionId: 'dead-s', reason: 'backoff' });
+      expect(spawn).not.toHaveBeenCalled();
+
+      const later = () => Date.now() + SUMMARY_RETRY_MS + 1;
+      expect((await maybeSpawnSummarizer(store, dir, { ...opts, now: later })).reason).toBe('spawned');
+    } finally {
+      releaseLock(dir);
+      store.close();
+    }
   });
 });

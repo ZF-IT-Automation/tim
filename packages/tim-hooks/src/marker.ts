@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as crypto from 'node:crypto';
 import { LOCK_TTL_MS, TIM_META_DIR, SUMMARIZER_LOCK, MARKER_LOCK } from './constants.js';
 import { RELATED_PROJECTS_WORK_HINT, type TimStore } from 'tim-store';
+import { START_TEXT_MAX_BYTES, renderTitleIndex, type TitleGroup } from './title-index.js';
 
 export const MARKER_FILENAME = '.tim-project';
 export { SUMMARIZER_LOCK, MARKER_LOCK } from './constants.js';
@@ -485,6 +486,8 @@ export function findMarker(startCwd: string, options?: FindMarkerOptions): Marke
  * caller reads the store and hands the finished text in (see ./session-briefing.ts).
  */
 export interface DirectiveBriefing {
+  /** Titles of the recorded entries (./title-index.ts); only on the automatic start path. */
+  titleIndex?: TitleGroup[];
   /** Heading detail for the previous session, e.g. "2026-08-05 · 42 exchanges". */
   previousSessionLabel?: string;
   /** Condensed previous-session summary; newlines are preserved verbatim. */
@@ -522,6 +525,9 @@ export interface DirectiveBriefing {
     interfacesLine?: string;
   }>;
 }
+
+/** The other blocks of a start text never squeeze the title index below this. */
+const MIN_TITLE_INDEX_BYTES = 3000;
 
 /** Renders the content half of a directive; empty when there is nothing to say. */
 function briefingBlock(briefing?: DirectiveBriefing): string[] {
@@ -595,32 +601,73 @@ function actionLine(projectLabel: string, tail: string): string {
 }
 
 /**
+ * With a title index the agent can work from the start text, so the brief is offered for what
+ * the index leaves out. The order to call stays when nothing else would record the session.
+ */
+function closingLine(projectLabel: string, tail: string, indexed: boolean, needsBinding: boolean): string {
+  if (!indexed || needsBinding) return actionLine(projectLabel, tail);
+  return `Call tim_load_project(label="${projectLabel}") when all open tasks, the last handoff or earlier ` +
+    `sessions matter, for example to continue earlier work. ${tail}`;
+}
+
+/**
+ * Head, title index, the other blocks, closing line. With an index the whole text stays below
+ * the host limit: the index takes what the rest leaves, and if the rest alone is too long its
+ * last lines go, counted.
+ */
+function assembleDirective(
+  head: string[],
+  briefing: DirectiveBriefing | undefined,
+  close: (indexed: boolean) => string,
+): string {
+  const block = briefingBlock(briefing);
+  const groups = briefing?.titleIndex ?? [];
+  if (groups.length === 0) return [...head, ...block, '', close(false)].join('\n');
+
+  const size = (lines: string[]): number => Buffer.byteLength(lines.join('\n'), 'utf8');
+  const tail = ['', close(true)];
+  const blockMax = START_TEXT_MAX_BYTES - size([...head, '', ...tail]) - MIN_TITLE_INDEX_BYTES;
+  let cut = 0;
+  const cutLine = (): string[] => cut > 0 ? [`(+${cut} lines left out here: host limit for start texts)`] : [];
+  while (block.length > 0 && size([...block, ...cutLine()]) > blockMax) {
+    if (block.pop()!.trim()) cut += 1;
+  }
+  const rest = [...block, ...cutLine(), ...tail];
+  const index = renderTitleIndex(groups, START_TEXT_MAX_BYTES - size([...head, '', '', ...rest]));
+  return [...head, '', ...index, ...rest].join('\n');
+}
+
+/**
  * Shared, harness-agnostic directive text. Every start hook emits exactly this.
- * With a `briefing` it carries the previous session and open work inline, so the
+ * With a `briefing` it carries the recorded titles and open work inline, so the
  * next session is briefed even if the model never makes the tim_load_project call.
+ * `needsBinding`: no turn-end hook will record this session, only the call does.
  */
 export function buildLoadDirective(
   projectLabel: string,
   markerDir: string,
   bindingLabel?: string,
   briefing?: DirectiveBriefing,
+  needsBinding = true,
 ): string {
   const display = bindingLabel?.trim() || projectLabel;
-  const block = briefingBlock(briefing);
-  return [
-    `📍 TIM project marker detected (.tim-project in ${markerDir}).`,
-    `This session is bound to TIM project ${display}.`,
-    ...block,
-    ``,
-    actionLine(
+  return assembleDirective(
+    [
+      `📍 TIM project marker detected (.tim-project in ${markerDir}).`,
+      `This session is bound to TIM project ${display}.`,
+    ],
+    briefing,
+    indexed => closingLine(
       projectLabel,
       `The project is already decided by this marker — do NOT ask which project. ` +
         `The TIM marker is authoritative for this turn.`,
+      indexed,
+      needsBinding,
     ),
-  ].join('\n');
+  );
 }
 
-/** Directive when project comes from TIM session metadata (no local .tim-project). */
+/** Directive when project comes from TIM session metadata (no local .tim-project): already bound. */
 export function buildSessionDirective(
   projectLabel: string,
   cwd: string,
@@ -628,16 +675,18 @@ export function buildSessionDirective(
   briefing?: DirectiveBriefing,
 ): string {
   const display = bindingLabel?.trim() || projectLabel;
-  const block = briefingBlock(briefing);
-  return [
-    `📍 TIM session bound to project ${display} (TIM store, cwd ${cwd}).`,
-    `This session is bound to TIM project ${display}.`,
-    ...block,
-    ``,
-    actionLine(
+  return assembleDirective(
+    [
+      `📍 TIM session bound to project ${display} (TIM store, cwd ${cwd}).`,
+      `This session is bound to TIM project ${display}.`,
+    ],
+    briefing,
+    indexed => closingLine(
       projectLabel,
       `The project is already decided by this TIM session — do NOT ask which project. ` +
         `The TIM binding is authoritative for this turn.`,
+      indexed,
+      false,
     ),
-  ].join('\n');
+  );
 }

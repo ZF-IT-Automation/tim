@@ -9,8 +9,8 @@ Both tools accept the same optional parameters:
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
 | `tokenBudget` | integer 1–64000 | **12288** (12 KB) when omitted | Bounds the **rendered MCP text** for `tim_load_project` and `tim_preview_briefing` |
-| `query` | string | none | Adds project-scoped task context extras |
-| `ftsQueryMode` | `literal` \| `or-terms` | `literal` | Passed through to scoped FTS for `query` |
+| `query` | string | none | Adds project-scoped task context extras; any word may match, best match first |
+| `ftsQueryMode` | `literal` \| `or-terms` \| `ranked` | `ranked` | Deprecated, leave out. `literal` requires every word of `query` |
 
 `tim_preview_briefing` still accepts deprecated `maxTokens` as an alias for `tokenBudget` (including historical `maxTokens: 0` to omit directive briefing content).
 
@@ -31,7 +31,11 @@ Cross-project lookup is `tim_load_project` with `bind: false`. That call uses th
 
 ## Session-start hook budget
 
-The session-start hook directive uses a **fixed 1024-unit budget** (~4 KB, G9). This is **not** controlled by `briefing.maxTokens` in config — that key bounds MCP project brief output only.
+The text a session-start hook prints holds, in this order: the bound project; the title index; open work, warnings and related projects; and when to call `tim_load_project`. Its size is **not** controlled by `briefing.maxTokens` in config — that key bounds MCP project brief output only.
+
+- **Title index**: the titles of the recorded entries, newest first, grouped as Rules, Global rules (`P0000/Rules`), Decisions, Facts and learnings (`Usage` and `Learnings`) and Open bugs. The agent looks the text up with `tim_search`. Left out: secret, deleted, irrelevant, suppressed, superseded (by link or by a title starting with `[superseded`) and expired entries, closed bugs, section placeholders.
+- **Limit**: the whole text stays within 9,300 UTF-8 bytes (Claude Code cuts a hook text at 10,000 characters, Codex at about 10,000 bytes). Open work gets at most 1024 units (~4 KB), the index the rest, in equal shares per group; what a short group leaves goes to the others. Titles are whole (cut with `…` after 140 characters), and `+N more` counts what is missing in a group.
+- **Loading the brief** is an offer: the turn-end hook records and binds the session without the call. The text keeps the order `ACTION: call tim_load_project` where only the call binds the session: a start where the turn-end hook finds no marker, Hermes, and `tim resolve-project --format directive`, which does not know its host. A project without recorded titles gets the order too.
 
 ## Priority and budgeting
 

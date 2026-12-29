@@ -1,4 +1,4 @@
-export { startServer, createHttpServer, createMcpServer } from './server.js';
+export { startServer, createHttpServer, createMcpServer, exitOnDamagedDb } from './server.js';
 export type { HttpServerHandle } from './server.js';
 // Re-exported for `tim viewer`, which lists tools and renders their parameter
 // forms from the same registry the server answers ListTools from.

@@ -2,6 +2,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { TimStore } from '../store.js';
+import { ensureInboxProject } from '../session-tree.js';
 
 let store: TimStore;
 
@@ -48,6 +49,32 @@ describe('CurateManager', () => {
       const staging = await store.getStaging();
       const keys = staging.map(s => s.key);
       expect(keys).toContain('STAGE-NEW');
+    });
+
+    it.each([
+      ['its own missing parent', 'o'],
+      ['a missing id above its parent', 'a'],
+      ['a missing id further up', 'b'],
+    ])('rejects a rename to %s and changes nothing', async (_name, id) => {
+      await store.write('Orphan', { id: 'o', parentId: 'x' });
+      await store.write('A', { id: 'a', parentId: 'o' });
+      await store.write('B', { id: 'b', parentId: 'a' });
+      const rows = () => store.getDb().prepare('SELECT * FROM entries ORDER BY id').all();
+      const before = rows();
+      const staged = (await store.getStaging()).length;
+
+      expect(() => store.curate().renameEntry(id, 'x')).toThrow(/Cannot rename .* below x/);
+
+      expect(rows()).toEqual(before);
+      expect((await store.getStaging()).length).toBe(staged);
+    });
+
+    it('still adopts orphans that are not above the renamed entry', async () => {
+      await store.write('Orphan', { id: 'o', parentId: 'x' });
+      await store.write('A', { id: 'a' });
+
+      expect(store.curate().renameEntry('a', 'x').parentId).toBeNull();
+      expect((await store.read('o'))!.parentId).toBe('x');
     });
   });
 
@@ -100,6 +127,150 @@ describe('CurateManager', () => {
       };
       expect(staging.lww_device).toBe('device-abc');
       deviceStore.close();
+    });
+
+    describe('parent cycles', () => {
+      const tree = () => store.getDb()
+        .prepare('SELECT id, parent_id, depth, metadata, updated_at FROM entries ORDER BY id').all();
+      const setParent = (id: string, parentId: string) => store.getDb()
+        .prepare('UPDATE entries SET parent_id = ? WHERE id = ?').run(parentId, id);
+
+      it.each([
+        ['itself', 'a', /own parent/],
+        ['its child', 'b', /descendant/],
+        ['a deep descendant', 'd', /descendant/],
+      ])('rejects a move under %s and changes nothing', async (_name, target, message) => {
+        await store.write('A', { id: 'a' });
+        await store.write('B', { id: 'b', parentId: 'a' });
+        await store.write('C', { id: 'c', parentId: 'b' });
+        await store.write('D', { id: 'd', parentId: 'c' });
+        const before = tree();
+        const staged = (await store.getStaging()).length;
+
+        expect(() => store.curate().moveEntry('a', target, 0)).toThrow(message);
+
+        expect(tree()).toEqual(before);
+        expect((await store.getStaging()).length).toBe(staged);
+      });
+
+      it('sees a descendant through a tombstoned entry', async () => {
+        await store.write('A', { id: 'a' });
+        await store.write('B', { id: 'b', parentId: 'a' });
+        await store.write('C', { id: 'c', parentId: 'b' });
+        await store.delete('b', true);
+
+        expect(() => store.curate().moveEntry('a', 'c')).toThrow(/descendant/);
+      });
+
+      it('still moves a descendant up and between branches', async () => {
+        await store.write('A', { id: 'a' });
+        await store.write('B', { id: 'b', parentId: 'a' });
+        await store.write('C', { id: 'c', parentId: 'b' });
+        await store.write('X', { id: 'x', parentId: 'a' });
+
+        expect(store.curate().moveEntry('c', 'a').parentId).toBe('a');
+        expect(store.curate().moveEntry('b', 'x').depth).toBe(3);
+        expect(store.curate().moveEntry('b', null).depth).toBe(1);
+      });
+
+      it.each([
+        ['root', null, 1],
+        ['a healthy parent', 'p', 2],
+      ])('moves an entry out of an existing cycle to %s', async (_name, target, depth) => {
+        await store.write('P', { id: 'p' });
+        await store.write('A', { id: 'a' });
+        await store.write('B', { id: 'b', parentId: 'a' });
+        await store.write('C', { id: 'c', parentId: 'b' });
+        setParent('a', 'c');
+
+        const moved = store.curate().moveEntry('a', target);
+
+        expect(moved.parentId).toBe(target);
+        expect(moved.depth).toBe(depth);
+        expect((await store.read('b'))!.depth).toBe(depth + 1);
+        expect((await store.read('c'))!.depth).toBe(depth + 2);
+      });
+
+      it('repairs an entry that is its own parent', async () => {
+        await store.write('A', { id: 'a' });
+        setParent('a', 'a');
+
+        expect(store.curate().moveEntry('a', null).parentId).toBeNull();
+      });
+
+      it('returns when the new parent sits in a cycle without the moved entry', async () => {
+        await store.write('A', { id: 'a' });
+        await store.write('B', { id: 'b', parentId: 'a' });
+        await store.write('X', { id: 'x' });
+        setParent('a', 'b');
+
+        expect(store.curate().moveEntry('x', 'b').parentId).toBe('b');
+        expect(() => store.curate().moveEntry('a', 'x')).toThrow(/descendant/);
+        expect(store.curate().moveEntry('a', null).parentId).toBeNull();
+      });
+
+      it('rejects a write whose explicit id is an ancestor of its parent', async () => {
+        await expect(store.write('Self', { id: 's', parentId: 's' })).rejects.toThrow(/own parent/);
+        await store.write('Orphan', { id: 'o', parentId: 's' });
+        await expect(store.write('Self', { id: 's', parentId: 'o' })).rejects.toThrow(/descendant/);
+        expect(await store.read('s')).toBeNull();
+      });
+
+      it('does not promote the Tasks section under itself', async () => {
+        const project = await store.createProject('P0001');
+        const tasks = await store.write('Tasks', {
+          id: 'tasks', parentId: project.id, metadata: { idea: { status: 'raw' } },
+        });
+
+        await expect(store.update(tasks.id, { metadata: { idea: { status: 'planned' } } }))
+          .rejects.toThrow(/own parent/);
+        expect((await store.read(tasks.id))!.parentId).toBe(project.id);
+      });
+
+      it('finds no project above an entry in a cycle instead of searching forever', async () => {
+        await store.write('A', { id: 'a', metadata: { idea: { status: 'raw' } } });
+        await store.write('B', { id: 'b', parentId: 'a' });
+        setParent('a', 'b');
+
+        await expect(store.update('a', { metadata: { idea: { status: 'planned' } } }))
+          .rejects.toThrow(/no project ancestor/);
+      });
+
+      it('merges a duplicate that is an ancestor of the kept entry without a cycle', async () => {
+        await store.write('Duplicate', { id: 'dup' });
+        await store.write('Between', { id: 'mid', parentId: 'dup' });
+        await store.write('Kept', { id: 'kept', parentId: 'mid' });
+
+        store.runExclusive(() => store.mergeSystemRepairEntrySync('dup', 'kept'));
+
+        expect((await store.read('kept'))!.parentId).toBeNull();
+        expect((await store.read('mid'))!.parentId).toBe('kept');
+      });
+
+      it('merges two entries that already form a cycle by moving the kept one to root', async () => {
+        await store.write('Duplicate', { id: 'dup' });
+        await store.write('Kept', { id: 'kept', parentId: 'dup' });
+        setParent('dup', 'kept');
+
+        store.runExclusive(() => store.mergeSystemRepairEntrySync('dup', 'kept'));
+
+        expect((await store.read('kept'))!.parentId).toBeNull();
+      });
+
+      it.each([
+        ['under the missing P0000', 'P0000'],
+        ['below an orphan of the missing P0000', 'o'],
+      ])('moves an Inbox found %s to root instead of below itself', async (_name, parentId) => {
+        await store.write('Orphan', { id: 'o', parentId: 'P0000' });
+        await store.write('Inbox', { id: 'd', parentId, metadata: { kind: 'project', label: 'P0000' } });
+
+        const inbox = await ensureInboxProject(store);
+
+        expect(inbox).toMatchObject({ id: 'P0000', parentId: null, depth: 1 });
+        expect((await store.read('o'))!.parentId).toBe('P0000');
+        const staged = (await store.getStaging()).filter(row => row.key === 'P0000').at(-1)!;
+        expect(JSON.parse(staged.payload as string).parent_id).toBeNull();
+      });
     });
   });
 

@@ -115,6 +115,19 @@ describe('handleTimRemember', () => {
     expect(Date.now() - start).toBeLessThan(500);
   });
 
+  it('keeps the decision ahead of turns that repeat its words', async () => {
+    const project = await store.createProject('P0086', { content: 'turns' });
+    const decision = await store.write('Cache invalidation decision\nDropped on every deploy.', { parentId: project.id });
+    for (let i = 0; i < 40; i++) {
+      await store.write(`please check the cache invalidation (${i})`, { parentId: project.id, metadata: { kind: 'exchange' } });
+    }
+    const result = await handleTimRemember(store, {
+      query: 'cache invalidation deploy', topK: 5, minConfidence: 0.3, includeBatchSummaries: false, searchType: 'fts',
+    });
+    expect(spawnMock.mock.calls[0]![0].candidates[0].id).toBe(decision.id);
+    expect(result.results[0]!.node_id).toBe(decision.id);
+  });
+
   it('latency_below_500ms_on_no_hits (P3)', async () => {
     const start = Date.now();
     await handleTimRemember(store, {

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -154,6 +154,14 @@ describe('tryCli argv', () => {
     ]);
     expect(out).toContain('--model gpt-5.6-luna');
     expect(out).toContain('-c model_reasoning_effort=max');
+  });
+
+  it('reports a CLI that exits before reading the prompt instead of dying on the broken pipe', async () => {
+    fs.writeFileSync(path.join(binDir, 'claude'), '#!/bin/sh\necho "model not found" >&2\nexit 1\n');
+    const onError = vi.fn();
+    // Larger than the pipe buffer: the write is still open when the CLI is gone.
+    await expect(tryCli('claude', 'gone', undefined, 'x'.repeat(2_000_000), 30, onError)).resolves.toBeNull();
+    expect(onError).toHaveBeenCalledWith('claude/gone', expect.stringContaining('stderr=model not found'));
   });
 });
 

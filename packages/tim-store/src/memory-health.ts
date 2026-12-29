@@ -7,6 +7,7 @@ import type {
   MemoryCoverageWorkState,
   MemoryHealthReport,
   MemorySummaryCoverageReport,
+  MemorySummaryWaiting,
 } from 'tim-core';
 import {
   SYNC_PROTOCOL_GENERATION,
@@ -20,6 +21,8 @@ import {
 import type { Entry } from 'tim-core';
 import type { TimStore } from './store.js';
 import { isSummarySkipCurrent } from './summary-skipped.js';
+import { isDegradedSummary, readSummaryFailure } from './summary-failure.js';
+import { isSecret } from './secret.js';
 import { deriveSessionCoverage } from './session-coverage.js';
 import { KIND_BATCH, KIND_SESSION, KIND_SUMMARY_ROOT } from './session-tree.js';
 
@@ -148,9 +151,7 @@ function isSuccessfulBatchSummary(entry: Entry): boolean {
 }
 
 function isSuccessfulSummaryText(value: unknown): boolean {
-  return typeof value === 'string' && value.trim().length > 0
-    && !value.includes('TIM_SUMMARIZER_FALLBACK_NEEDED')
-    && !value.includes('[ALL SUMMARIZER CLIs FAILED');
+  return typeof value === 'string' && value.trim().length > 0 && !isDegradedSummary(value);
 }
 
 function batchSummaryTimestamp(entry: Entry): string {
@@ -280,14 +281,25 @@ function buildGuidance(
       guidance.push('All observed exchanges are covered by batch summary ranges.');
       break;
     case 'pending':
-      guidance.push(
-        `${summary.pendingExchangeCount} exchange(s) pending summarization across ` +
-        `${summary.sessionsWithPending} session(s). Inspect idle sweep or showUnsummarized.`,
-      );
+      if (summary.pendingExchangeCount > 0) {
+        guidance.push(
+          `${summary.pendingExchangeCount} exchange(s) pending summarization across ` +
+          `${summary.sessionsWithPending} session(s). Inspect idle sweep or showUnsummarized.`,
+        );
+      }
       break;
     case 'unknown':
       guidance.push('Summary coverage telemetry incomplete — do not infer health from absence.');
       break;
+  }
+
+  if (summary.waiting) {
+    const w = summary.waiting;
+    guidance.push(
+      `Summarizer failing: ${w.exchangeCount} exchange(s) in ${w.sessionCount} session(s) waiting ` +
+      `for a summary since ${w.since ?? 'unknown'}.` +
+      (w.lastErrorAt ? ` Last failure ${w.lastErrorAt}: ${w.lastError ?? 'see summarizer.log'}` : ''),
+    );
   }
 
   if (summary.unknownSequenceExchangeCount > 0) {
@@ -398,6 +410,9 @@ async function computeSummaryCoverage(store: TimStore): Promise<MemorySummaryCov
   const allPendingRanges: MemoryCoverageSeqRange[] = [];
   const allCoveredRanges: MemoryCoverageSeqRange[] = [];
   let workState: MemoryCoverageWorkState = 'fully_covered';
+  const waiting: MemorySummaryWaiting = {
+    exchangeCount: 0, sessionCount: 0, since: null, lastError: null, lastErrorAt: null,
+  };
 
   for (const session of sessions) {
     const coverage = await deriveSessionCoverage(store, session.id);
@@ -406,6 +421,19 @@ async function computeSummaryCoverage(store: TimStore): Promise<MemorySummaryCov
     // A skipped session's uncovered exchanges are not pending. Exchanges a
     // summary already covers stay in the covered total.
     const skippedUncovered = skipped ? coverage.uncovered.length : 0;
+    const failure = readSummaryFailure(session.metadata);
+    if ((failure || skipped) && coverage.uncovered.length > 0) {
+      waiting.sessionCount++;
+      waiting.exchangeCount += coverage.uncovered.length;
+      for (const { userId } of coverage.uncovered) {
+        const at = store.readSync(userId)?.createdAt;
+        if (at && (!waiting.since || at < waiting.since)) waiting.since = at;
+      }
+      if (failure && (!waiting.lastErrorAt || failure.at > waiting.lastErrorAt)) {
+        waiting.lastErrorAt = failure.at;
+        waiting.lastError = !failure.error || isSecret(store.getDb(), session.id) ? null : failure.error;
+      }
+    }
     observedExchangeCount += coverage.exchangeCount - skippedUncovered;
     if (!skipped) {
       pendingExchangeCount += coverage.uncovered.length;
@@ -443,6 +471,9 @@ async function computeSummaryCoverage(store: TimStore): Promise<MemorySummaryCov
 
   if (unknownSequenceExchangeCount > 0) {
     workState = 'unknown';
+  } else if (pendingExchangeCount === 0 && waiting.exchangeCount > 0) {
+    // Given up for now is not covered.
+    workState = 'pending';
   } else if (observedExchangeCount === 0) {
     workState = skippedSessionCount > 0 ? 'fully_covered' : 'no_exchanges';
   } else if (pendingExchangeCount > 0) {
@@ -473,6 +504,7 @@ async function computeSummaryCoverage(store: TimStore): Promise<MemorySummaryCov
     coveredRangesTruncated: coveredSample.truncated,
     latestBatchSummary: latestBatchRow ? parseLatestBatchSummary(store, latestBatchRow) : null,
     latestRollup: latestRollupRow ? parseLatestRollup(store, latestRollupRow) : null,
+    ...(waiting.exchangeCount > 0 ? { waiting } : {}),
   };
 }
 

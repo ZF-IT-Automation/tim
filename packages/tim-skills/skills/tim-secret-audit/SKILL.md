@@ -40,7 +40,7 @@ marked before. `tim_update({ id: "<id>", metadata: { secret: true } })` does the
 - Mark when the human asked for the entry to stay secret, otherwise ask first: no unset exists.
 - Mark the entry that holds the keys, not a project: a marked project is empty for every agent.
 - The id is in the result of the write that created the entry, or in
-  `tim_search({ query: "<title>", root: "<P>" })` with `<P>` the project label. A hit shows the
+  `tim_search({ query: "\"<title>\"", root: "<P>" })` with `<P>` the project label. A hit shows the
   start of the body, so search for the entry that groups the keys, not for a key.
 - An entry written or moved under a marked entry is marked automatically: file new keys there.
 - A deleted entry (`irrelevant: true`) is still exported: mark it too if it holds a key.

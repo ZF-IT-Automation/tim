@@ -24,9 +24,9 @@ is public and an issue appears under the human's GitHub account, so the text is 
    ```
    > This report was written by an AI agent.
 
-   **Attempted:** `tim_update({ id: "<id>", status: "done" })`
-   **Happened:** `{ "id": "<id>", "title": "<title>", "updated": [] }`, no error, nothing changed
-   **Expected:** an error naming the unknown key `status`; the tool schema says `additionalProperties: false`
+   **Attempted:** `tim_search({ tag: "<tag>", root: "<P>" })`
+   **Happened:** `{ "results": [], "returned": 0, "omitted": 0, "truncated": false }`, although `tim_read({ id: "<id>" })` shows the tag
+   **Expected:** the entry; the tool text says "everything carrying that tag"
    **Environment:** tim v0.1.0-beta.1 · Claude Code 2.1.4 · Linux 6.8.0-142-generic
    ```
    - Attempted: the call or command with its arguments. Happened: the exact output, only the lines that show the fault.

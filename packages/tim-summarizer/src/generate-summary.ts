@@ -159,11 +159,8 @@ export function buildPrompt(batch: UnsummarizedBatch): string {
 
 export const FALLBACK_MARKER = 'TIM_SUMMARIZER_FALLBACK_NEEDED';
 
-/**
- * How a summary was produced. Anything other than 'ok' means the stored text is
- * degraded (marker or raw transcript), not a real summary.
- */
-export type SummaryStatus = 'ok' | 'no-chain' | 'heuristic';
+/** Anything other than 'ok' means there is no summary and nothing may be stored. */
+export type SummaryStatus = 'ok' | 'no-chain' | 'failed';
 
 export interface SummaryResult {
   text: string;
@@ -325,6 +322,9 @@ function runCliProcess(
       stderr += chunk.toString();
     });
 
+    // A CLI that exits before it reads the prompt (unknown model, no login) breaks the pipe.
+    // Unhandled, that error ends this process before the next CLI is tried; the exit code tells.
+    child.stdin.on('error', () => {});
     if (prompt !== null) {
       child.stdin.write(prompt);
     }
@@ -657,8 +657,8 @@ export async function generateProjectSummary(
 }
 
 /**
- * Summarize a batch and report *how* it was produced, so a caller can tell a real
- * summary apart from the marker / heuristic transcript that both get stored verbatim.
+ * Summarize a batch and report whether a model produced it, so a caller never stores
+ * the marker — or raw transcript — as if it were a summary.
  */
 export async function generateSummaryDetailed(
   batch: UnsummarizedBatch,
@@ -691,13 +691,10 @@ export async function generateSummaryDetailed(
     }
   }
 
-  // All CLIs failed — fall back to heuristic summary
-  if (process.env.TIM_SUMMARIZER_VERBOSE) {
-    console.error('tim-summarizer: all CLIs failed, using heuristic fallback');
-  }
-  const heuristic = generateSummaryHeuristic(batch);
-  appendSummarizerLog(`HEURISTIC batch ${batch.batchIndex}: ${heuristic.slice(0, 200)}`);
-  return { text: heuristic, status: 'heuristic' };
+  appendSummarizerLog(
+    `NO_SUMMARY batch ${batch.batchIndex} session=${batch.sessionId}: every CLI failed, exchanges stay pending`,
+  );
+  return { text: FALLBACK_MARKER, status: 'failed' };
 }
 
 export async function generateSummary(batch: UnsummarizedBatch, onError?: ErrorLogFn): Promise<string> {

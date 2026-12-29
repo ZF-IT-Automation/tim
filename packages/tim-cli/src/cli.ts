@@ -78,6 +78,7 @@ import { runReleaseCheck } from './release-check.js';
 import { cmdMigrateFromHmem } from './migrate-from-hmem.js';
 import { cmdSetupAgent } from './setup-agent.js';
 import { cmdViewer } from './viewer.js';
+import { exitOnDamagedDb } from 'tim-mcp';
 import { cmdOpenWork, cmdRead } from './open-work.js';
 import { NEW_PROJECT_ALIASES, MissingOptionValueError, hasBooleanFlag, parseArgs, valueOptionsFor } from './args.js';
 import { agentSessionStartEnvelope, promptSubmitEnvelope, sessionStartEnvelope, readJsonStdin } from './claude-hook-io.js';
@@ -537,8 +538,11 @@ async function cmdStats() {
  * Marker at `cwd` → full session-start directive. Shared by `resolve-project
  * --format directive` and the `hook claude-session-start` entry point. Returns null
  * when there is no marker (callers stay silent and exit 0).
+ *
+ * `recordsTurns`: the caller's host has a turn-end hook, which registers the session itself.
+ * Without one, or where that hook finds no marker, only tim_load_project binds the session.
  */
-async function buildStartDirectiveForCwd(cwd: string, walkUp?: boolean): Promise<string | null> {
+async function buildStartDirectiveForCwd(cwd: string, walkUp?: boolean, recordsTurns = false): Promise<string | null> {
   // A briefing injected into a summarizer child ends up in the text being summarized.
   if (isSummarizerChild()) return null;
   const envOpts = findMarkerOptionsFromEnv() ?? {};
@@ -592,6 +596,7 @@ async function buildStartDirectiveForCwd(cwd: string, walkUp?: boolean): Promise
       dir,
       binding,
       withReapNotice(briefing, reapedNotice),
+      !(recordsTurns && await resolveHookProject(store, '', cwd) === projectLabel),
     );
   } finally {
     store.close();
@@ -807,7 +812,7 @@ async function cmdHook(args: string[]) {
 
       // Walk up: Claude reports the workspace root, but sessions often start in a
       // subdirectory of the marked repo.
-      const directive = await buildStartDirectiveForCwd(cwd, true);
+      const directive = await buildStartDirectiveForCwd(cwd, true, true);
       if (directive) {
         process.stdout.write(JSON.stringify(sessionStartEnvelope(directive)));
       }
@@ -824,7 +829,9 @@ async function cmdHook(args: string[]) {
       const payload = (await readJsonStdin()) ?? {};
       const cwd = [payload.cwd, payload.workspace]
         .find((v): v is string => typeof v === 'string' && v.trim() !== '')?.trim() ?? process.cwd();
-      const directive = await buildStartDirectiveForCwd(cwd, true);
+      // Hermes has no turn-end hook: its payload names neither the event nor a conversation.
+      const recordsTurns = payload.hook_event_name === 'SessionStart' || Boolean(payload.conversation_id);
+      const directive = await buildStartDirectiveForCwd(cwd, true, recordsTurns);
       if (directive) process.stdout.write(JSON.stringify(agentSessionStartEnvelope(payload, directive)));
     } catch {
       // Start hooks fail soft: no context, no nonzero exit.
@@ -1512,6 +1519,9 @@ async function main() {
     printCommandHelp(cmd, rest[0]);
     return;
   }
+
+  // Every command but the one that repairs it.
+  if (cmd !== 'restore') exitOnDamagedDb();
 
   switch (cmd) {
     case 'init':

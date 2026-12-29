@@ -3,7 +3,7 @@ import type { TimConfigFile } from 'tim-core';
 export const DEFAULT_CHECKPOINT_EVERY_N = 20;
 /** Default MCP project brief byte budget (12 KB, G9). */
 export const DEFAULT_BRIEFING_MAX_TOKENS = 12288;
-/** Session-start hook directive content budget (~4 KB, G9). */
+/** Session-start hook budget for open work (~4 KB); the title index has its own limit (title-index.ts). */
 export const DEFAULT_DIRECTIVE_HOOK_MAX_TOKENS = 1024;
 export const DEFAULT_BRIEFING_RECENT_SESSIONS = 5;
 export const DEFAULT_FEEDBACK_EVERY_N = 30;
@@ -24,8 +24,9 @@ export function getBriefingMaxTokens(config: TimConfigFile): number {
 }
 
 export function getDirectiveHookMaxTokens(_config: TimConfigFile): number {
-  // Fixed at 1024 (~4 KB) for session-start hook directives (G9). This is
+  // Fixed at 1024 (~4 KB) for the open work of session-start hook directives. This is
   // independent of briefing.maxTokens, which bounds tim_load_project output only.
+  // The whole text, title index included, is bound by START_TEXT_MAX_BYTES (G9).
   return DEFAULT_DIRECTIVE_HOOK_MAX_TOKENS;
 }
 

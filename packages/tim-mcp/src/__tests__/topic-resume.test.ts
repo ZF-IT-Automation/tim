@@ -357,9 +357,9 @@ describe('tim_resume_topic renders sessions, not batches', () => {
   });
 });
 
-// OR-widened sessions are noise unless Jev keeps them. Tag and AND hits stay
-// on today's path and are never sent: a real tag must not disappear because
-// the rollup paraphrased it, and a null reply must not leak the raw OR set.
+// The tail of the any-word search is noise unless Jev keeps it. Tag and AND hits
+// are never sent: a real tag must not disappear because the rollup paraphrased
+// it. Without an answer only the best-ranked sessions come in, never the raw set.
 describe('tim_resume_topic Jev relevance filter', () => {
   let store: TimStore;
   let sessions: SessionManager;
@@ -428,7 +428,7 @@ describe('tim_resume_topic Jev relevance filter', () => {
     return calls;
   }
 
-  it('matches today byte for byte when Jev does not answer', async () => {
+  it('falls back to the ranking, byte for byte as without a key, when Jev does not answer', async () => {
     await seedSession({
       id: 'and-hit', date: '2026-01-01T10:00:00.000Z', tag: '#other',
       summary: 'alpha and bravo both named here',
@@ -442,12 +442,105 @@ describe('tim_resume_topic Jev relevance filter', () => {
 
     const without = formatTopicResume(await collectTopicResume(store, 'P0084', 'alpha-bravo'));
     expect(without).toContain('and-hit');
-    expect(without).not.toContain('or-only');
+    expect(without).toContain('or-only');
 
     process.env.JEV_API_KEY = 'test-key';
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
     const failed = formatTopicResume(await collectTopicResume(store, 'P0084', 'alpha-bravo'));
     expect(failed).toBe(without);
+  });
+
+  it('finds the session for a topic given as many words, tasks included, without a key', async () => {
+    await seedSession({
+      id: 'login', date: '2026-01-01T10:00:00.000Z', tag: '#other',
+      summary: 'OAuth login replaced the password form',
+      rollup: 'OAuth login replaced the password form',
+    });
+    await seedSession({
+      id: 'invoice', date: '2026-02-01T10:00:00.000Z', tag: '#other',
+      summary: 'invoice tax rounds per line',
+      rollup: 'invoice tax rounds per line',
+    });
+    await store.write('Expire login tokens\nafter a day', {
+      parentId: (await store.read('P0084'))!.id, metadata: { type: 'task', task: { status: 'todo' } },
+    });
+    const topic = await collectTopicResume(
+      store, 'P0084', 'Anmeldung Berechtigungen login auth session sign-in permission OAuth*',
+    );
+    expect(topic.sessions.map(s => s.sessionId)).toEqual(['login']);
+    expect(topic.work.map(w => w.entry.title)).toEqual(['Expire login tokens']);
+  });
+
+  it('adds only the six best-ranked sessions without a key', async () => {
+    for (let i = 0; i < 9; i++) {
+      const summary = i === 0 ? 'alpha charlie delta' : `alpha only ${i}`;
+      await seedSession({
+        id: `rank-${i}`, date: `2026-01-0${i + 1}T10:00:00.000Z`, tag: '#other', summary, rollup: summary,
+      });
+    }
+    const topic = await collectTopicResume(store, 'P0084', 'alpha bravo charlie delta');
+    expect(topic.sessionsMatched).toBe(6);
+    expect(topic.sessions.map(s => s.sessionId)).toContain('rank-0');
+  });
+
+  it('never lets a newer one-word match take the handoff note or a place from a certain hit', async () => {
+    for (let i = 0; i < 3; i++) {
+      const summary = `Replication protocol step ${i}, push and pull of sync-server deltas`;
+      await seedSession({
+        id: `sync-${i}`, date: `2026-01-0${i + 1}T10:00:00.000Z`, tag: '#sync-server', summary, rollup: summary,
+      });
+    }
+    for (let i = 0; i < 8; i++) {
+      const summary = `Dev server port moved to 517${i}`;
+      await seedSession({
+        id: `noise-${i}`, date: `2026-06-0${i + 1}T10:00:00.000Z`, tag: '#css', summary, rollup: summary,
+      });
+    }
+    // An exact tag, and the same words where every one of them matches.
+    for (const topic of ['#sync-server', 'sync-server', 'sync server']) {
+      const roomy = await collectTopicResume(store, 'P0084', topic);
+      expect(roomy.newest?.sessionId, topic).toBe('sync-2');
+      expect(roomy.sessions.filter(s => !s.someWordsOnly).map(s => s.sessionId)).toEqual(['sync-0', 'sync-1', 'sync-2']);
+      expect(formatTopicResume(roomy)).toMatch(/noise-\d · matches only some of the words/);
+
+      // The free places go to the ranked extras, never a place a certain hit needs.
+      const tight = await collectTopicResume(store, 'P0084', topic, 3);
+      expect(tight.sessions.map(s => s.sessionId), topic).toEqual(['sync-0', 'sync-1', 'sync-2']);
+      expect(formatTopicResume(tight)).not.toContain('earlier ones exist');
+      const four = await collectTopicResume(store, 'P0084', topic, 4);
+      expect(four.sessions.slice(0, 3).map(s => s.sessionId), topic).toEqual(['sync-0', 'sync-1', 'sync-2']);
+      expect(four.sessions).toHaveLength(4);
+    }
+    // Nothing certain: the best-ranked sessions are all there is, so the newest of them counts.
+    const loose = await collectTopicResume(store, 'P0084', 'server Anmeldung');
+    expect(loose.newest?.sessionId).toMatch(/^noise-/);
+    expect(loose.sessions.every(s => s.someWordsOnly)).toBe(true);
+  });
+
+  it('says when a ranking leaves sessions out and when some still wait for a summary', async () => {
+    for (let i = 0; i < 9; i++) {
+      const summary = `Dev server port moved to 517${i}`;
+      await seedSession({ id: `s-${i}`, date: `2026-06-0${i + 1}T10:00:00.000Z`, tag: '#css', summary, rollup: summary });
+    }
+    const ranked = await collectTopicResume(store, 'P0084', 'server Anmeldung login');
+    expect(ranked.sessions).toHaveLength(6);
+    expect(formatTopicResume(ranked)).toContain('3 more sessions share some of the words.');
+    expect(formatTopicResume(ranked)).toContain('── Newest of these sessions: ');
+    // One word every session carries is a certain hit: whole history, nothing left out.
+    const whole = await collectTopicResume(store, 'P0084', 'server');
+    expect(whole.sessions).toHaveLength(9);
+    expect(formatTopicResume(whole)).not.toMatch(/share some of the words|without a summary/);
+
+    await store.update('s-3', {
+      metadata: { summary_failure: { at: '2026-06-04T10:00:00.000Z', error: 'x', resumeAfter: 0 } },
+    });
+    const nothing = async () => formatTopicResume(await collectTopicResume(store, 'P0084', 'frobnicator'));
+    // A mark without open turns is stale: tim_doctor reports nothing either.
+    expect(await nothing()).toMatch(/none mentions it\.$/);
+    for (const content of ['covered by the seeded range', 'open question']) {
+      await sessions.logExchange('s-3', [{ role: 'user', content }, { role: 'agent', content: 'answer' }]);
+    }
+    expect(await nothing()).toMatch(/none mentions it\. 1 session has turns without a summary/);
   });
 
   it('judges at most 48 widened sessions, newest first, in one parallel round', async () => {

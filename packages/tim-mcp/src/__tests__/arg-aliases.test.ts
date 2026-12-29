@@ -33,6 +33,7 @@ describe('applyArgAliases', () => {
     for (const [tool, aliases] of Object.entries({
       tim_load_project: ['label'],
       tim_read: ['project', 'section'],
+      tim_search: ['root'],
     })) {
       const def = TOOL_DEFS.find(d => d.name === tool);
       expect(def, `${tool} missing from TOOL_DEFS`).toBeDefined();

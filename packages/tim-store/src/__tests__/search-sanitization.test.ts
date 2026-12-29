@@ -204,3 +204,83 @@ describe('searchFts includeKinds OR includeTypes', () => {
     expect(hits.map(hit => hit.metadata.kind ?? hit.metadata.type).sort()).toEqual(['commit', 'log']);
   });
 });
+describe('ranked mode: any word may match, bm25 orders', () => {
+  const ranked = (q: string) => sanitizeFtsQuery(q, 'ranked');
+  let store: TimStore;
+  beforeEach(() => { store = new TimStore(':memory:'); });
+  afterEach(() => { store.close(); });
+
+  it('makes words alternatives and drops stop words that stand beside real ones', () => {
+    expect(ranked('why SQLite database choice')).toBe('"SQLite" OR "database" OR "choice"');
+    expect(ranked('is the cache in CI')).toBe('"cache" OR "CI"');
+    expect(ranked('wie war das')).toBe('"wie" OR "war" OR "das"');
+  });
+
+  it('takes uppercase AND / OR as operators, NOT and lowercase as words', () => {
+    expect(ranked('SQLite OR postgres')).toBe('"SQLite" OR "postgres"');
+    expect(ranked('SQLite AND cron cache')).toBe('"SQLite" AND "cron" OR "cache"');
+    expect(ranked('check AND deploy')).toBe('"check" AND "deploy"');
+    expect(ranked('foo NOT bar')).toBe('"foo" OR "bar"');
+    expect(ranked('AND foo OR')).toBe('"foo"');
+    expect(ranked('AND OR')).toBe('');
+  });
+
+  it('keeps phrases, prefixes and column terms', () => {
+    expect(ranked('"cron jobs" cache')).toBe('"cron jobs" OR "cache"');
+    expect(ranked('"open phrase')).toBe('"open phrase"');
+    expect(ranked('corrupt* größ*, C++*')).toBe('"corrupt"* OR "größ"* OR "C++*"');
+    expect(ranked('title:fix sqlite wal')).toBe('title:"fix" AND ("sqlite" OR "wal")');
+    expect(ranked('title:"disk cache" Tags:perf*')).toBe('title:"disk cache" AND tags:"perf"*');
+    expect(ranked('a1 AND title:fix AND b1')).toBe('title:"fix" AND ("a1" AND "b1")');
+    expect(ranked('tags:bug AND check')).toBe('tags:"bug" AND ("check")');
+    expect(ranked('title:fix OR tags:bug')).toBe('title:"fix" OR tags:"bug"');
+    expect(ranked('kind:summary')).toBe('"kind" OR "summary"');
+  });
+
+  it('or-terms ranks a plain sentence instead of requiring every word', () => {
+    expect(sanitizeFtsQuery('add a disk cache', 'or-terms')).toBe('"add" OR "disk" OR "cache"');
+  });
+
+  it('finds a note that lacks some words and puts the one matching more words first', async () => {
+    for (let i = 0; i < 20; i++) await store.write(`Filler ${i}\nunrelated body ${i}`);
+    await store.write('Cron schedule\nThe backup runs from cron.');
+    await store.write('Rate cache corrupted by overlapping cron jobs\nA cache file broke when two cron jobs wrote.');
+    await store.write('Use SQLite for the local store\nKeeps setup simple.');
+    const titles = async (query: string) =>
+      (await store.search({ query, ftsQueryMode: 'ranked' })).map(e => e.title);
+    expect(await titles('disk cache for lookups used by cron jobs')).toEqual([
+      'Rate cache corrupted by overlapping cron jobs', 'Cron schedule',
+    ]);
+    expect(await titles('corrupt*')).toEqual(['Rate cache corrupted by overlapping cron jobs']);
+    expect(await titles('title:SQLite cron')).toEqual([]);
+    expect(await titles('title:SQLite setup')).toEqual(['Use SQLite for the local store']);
+    expect((await titles('SQLite OR postgres'))).toEqual(['Use SQLite for the local store']);
+  });
+
+  it('never raises an FTS5 syntax error', async () => {
+    await store.write('größe fix\nNEAR the store.ts file', { tags: ['#bug'] });
+    const parts = [
+      'AND', 'OR', 'NOT', 'NEAR(', 'NEAR(a b, 2)', '"', '""', '"a b', '*', '**', 'fix*', '*fix', 'fix**,',
+      'title:', 'title:*', 'title:"', 'title:"größe fix"', 'tags:#bug', 'content:store.ts*', 'kind:x', ':', '(', ')',
+      '{title}', '-title:fix', '^fix', '+', '\\', '"a\\', "o'neil", 'größe', 'ß*', '→', '–*', '🚀', '\0', 'a\0b', '\ud800', ';', '%', '日本*',
+    ];
+    let seed = 7;
+    const next = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    const queries = ['', ' ', ...parts, 'x AND '.repeat(300), 'w '.repeat(3000), Array.from({ length: 3000 }, (_, i) => `w${i}`).join(' ')];
+    for (let i = 0; i < 4000; i++) {
+      queries.push(Array.from({ length: 1 + next(6) }, () => parts[next(parts.length)]).join(next(4) ? ' ' : ''));
+    }
+    for (const query of queries) {
+      for (const ftsQueryMode of ['ranked', 'or-terms', 'literal'] as const) {
+        await expect(store.searchFts(query, 3, { ftsQueryMode }), `${ftsQueryMode}: ${JSON.stringify(query.slice(0, 80))}`)
+          .resolves.toBeDefined();
+      }
+    }
+  });
+
+  it('the duplicate check still needs every word', async () => {
+    await store.write('Rotate the API key\nbody');
+    expect(await store.findSimilar('Rotate the API key weekly', { threshold: 0.1 })).toEqual([]);
+    expect(await store.findSimilar('AND gate rotate', { threshold: 0.1 })).toEqual([]);
+  });
+});
